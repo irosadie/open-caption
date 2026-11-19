@@ -10,8 +10,8 @@ use reqwest::blocking::Client;
 use serde_json::Value;
 
 const ONLINE_CACHE_MAX: usize = 2000;
-const GOOGLE_FULL_TIMEOUT: Duration = Duration::from_millis(1800);
-const GOOGLE_PARTIAL_TIMEOUT: Duration = Duration::from_millis(750);
+const GOOGLE_FULL_TIMEOUT: Duration = Duration::from_millis(2500);
+const GOOGLE_PARTIAL_TIMEOUT: Duration = Duration::from_millis(1500);
 const TOKEN_BATCH_CHUNK: usize = 16;
 
 #[derive(Default)]
@@ -21,21 +21,31 @@ struct TranslationCacheState {
 }
 
 pub struct OnlineTranslator {
-    client: Client,
+    sentence_client: Client,
+    token_client: Client,
     cache: RwLock<TranslationCacheState>,
     glossary: WordGlossary,
 }
 
 impl OnlineTranslator {
     pub fn new() -> Result<Self> {
-        let client = Client::builder()
+        let sentence_client = Client::builder()
             .timeout(GOOGLE_FULL_TIMEOUT)
+            .connect_timeout(Duration::from_millis(1000))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(6)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()?;
+        let token_client = Client::builder()
+            .timeout(GOOGLE_FULL_TIMEOUT)
+            .connect_timeout(Duration::from_millis(1000))
             .tcp_nodelay(true)
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(60))
             .build()?;
         Ok(Self {
-            client,
+            sentence_client,
+            token_client,
             cache: RwLock::new(TranslationCacheState::default()),
             glossary: WordGlossary::default(),
         })
@@ -72,15 +82,14 @@ impl OnlineTranslator {
         }
     }
 
-    fn translate_google_gtx(
-        &self,
+    fn translate_google_gtx_with_client(
+        client: &Client,
         text: &str,
         source: &str,
         target: &str,
         timeout: Duration,
     ) -> Option<String> {
-        let resp = self
-            .client
+        let resp = client
             .get("https://translate.googleapis.com/translate_a/single")
             .timeout(timeout)
             .query(&[
@@ -111,6 +120,26 @@ impl OnlineTranslator {
         }
     }
 
+    fn translate_google_gtx(
+        &self,
+        text: &str,
+        source: &str,
+        target: &str,
+        timeout: Duration,
+    ) -> Option<String> {
+        Self::translate_google_gtx_with_client(&self.sentence_client, text, source, target, timeout)
+    }
+
+    fn translate_google_gtx_token(
+        &self,
+        text: &str,
+        source: &str,
+        target: &str,
+        timeout: Duration,
+    ) -> Option<String> {
+        Self::translate_google_gtx_with_client(&self.token_client, text, source, target, timeout)
+    }
+
     fn mymemory_lang(code: &str) -> &str {
         match code {
             "en" => "en-US",
@@ -133,7 +162,7 @@ impl OnlineTranslator {
             Self::mymemory_lang(target)
         );
         let resp = self
-            .client
+            .sentence_client
             .get("https://api.mymemory.translated.net/get")
             .timeout(GOOGLE_FULL_TIMEOUT)
             .query(&[("langpair", pair.as_str()), ("q", text)])
@@ -239,7 +268,9 @@ impl TranslatorPort for OnlineTranslator {
         if let Some(cached) = self.glossary.get_cached(source_lang, target_lang, trimmed) {
             return Ok(cached);
         }
-        let out = self.translate(trimmed, source_lang, target_lang)?;
+        let out = self
+            .translate_google_gtx_token(trimmed, source_lang, target_lang, GOOGLE_FULL_TIMEOUT)
+            .unwrap_or_default();
         if !out.is_empty() {
             self.glossary
                 .insert_cache(source_lang, target_lang, trimmed, out.clone());
@@ -288,7 +319,7 @@ impl TranslatorPort for OnlineTranslator {
         for chunk in uncached_order.chunks(TOKEN_BATCH_CHUNK) {
             let joined = chunk.join("\n");
             let parsed = self
-                .translate_google_gtx(&joined, source_lang, target_lang, GOOGLE_FULL_TIMEOUT)
+                .translate_google_gtx_token(&joined, source_lang, target_lang, GOOGLE_FULL_TIMEOUT)
                 .and_then(|raw| parse_batch_lines(&raw, chunk.len()));
 
             if let Some(lines) = parsed {

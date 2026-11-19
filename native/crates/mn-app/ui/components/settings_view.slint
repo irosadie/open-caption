@@ -9,10 +9,11 @@ export component ToggleSwitch inherits Rectangle {
     width: 44px;
     height: 24px;
     border-radius: 12px;
-    background: root.checked ? #2563eb : #cbd5e1;
+    background: root.checked ? Theme.accent : Theme.control-off;
     animate background { duration: 150ms; }
 
     TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         clicked => {
             root.checked = !root.checked;
             root.toggled(root.checked);
@@ -25,9 +26,9 @@ export component ToggleSwitch inherits Rectangle {
         width: 20px;
         height: 20px;
         border-radius: 10px;
-        background: #ffffff;
+        background: Theme.control-thumb;
         drop-shadow-blur: 2px;
-        drop-shadow-color: #00000030;
+        drop-shadow-color: Theme.shadow;
         animate x { duration: 150ms; easing: ease-out; }
     }
 }
@@ -40,10 +41,11 @@ component SettingsTabButton inherits Rectangle {
 
     height: 42px;
     border-radius: 8px;
-    background: root.active ? #e8f1ff : (ta.has-hover ? #f1f5f9 : #00000000);
+    background: root.active ? Theme.accent-soft : (ta.has-hover ? Theme.surface-hover : #00000000);
     animate background { duration: 120ms; }
 
     ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         clicked => { root.clicked(); }
     }
 
@@ -61,13 +63,13 @@ component SettingsTabButton inherits Rectangle {
                 width: 18px;
                 height: 18px;
                 source: root.icon;
-                colorize: root.active ? #2563eb : #64748b;
+                colorize: root.active ? Theme.accent : Theme.icon-muted;
             }
         }
 
         Text {
             text: root.title;
-            color: root.active ? #1d4ed8 : #475569;
+            color: root.active ? Theme.accent-text : Theme.text-secondary;
             font-size: 14px;
             font-weight: root.active ? 600 : 500;
             vertical-alignment: center;
@@ -81,19 +83,22 @@ component ActionButton inherits Rectangle {
     in property <bool> has-icon: false;
     in property <bool> primary: false;
     in property <bool> danger: false;
+    in property <bool> busy: false;
     callback clicked();
 
     height: 38px;
     border-radius: 8px;
-    background: root.primary ? (ta-b.has-hover ? #1d4ed8 : #2563eb)
-        : (root.danger ? (ta-b.has-hover ? #fee2e2 : #fef2f2)
-        : (ta-b.has-hover ? #f1f5f9 : #ffffff));
+    background: root.primary ? (ta-b.has-hover ? Theme.accent-hover : Theme.accent)
+        : (root.danger ? (ta-b.has-hover ? Theme.danger-soft-hover : Theme.danger-soft)
+        : (ta-b.has-hover ? Theme.surface-hover : Theme.surface));
     border-width: root.primary ? 0px : 1px;
     border-color: root.primary ? #00000000
-        : (root.danger ? #fca5a5 : Theme.card-border);
+        : (root.danger ? Theme.danger-border : Theme.card-border);
     animate background { duration: 120ms; }
 
     ta-b := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        enabled: !root.busy;
         clicked => { root.clicked(); }
     }
 
@@ -112,13 +117,20 @@ component ActionButton inherits Rectangle {
                 width: 15px;
                 height: 15px;
                 source: root.icon;
-                colorize: root.primary ? #ffffff : (root.danger ? #dc2626 : #475569);
+                colorize: root.primary ? Theme.on-accent : (root.danger ? Theme.danger : Theme.icon-muted);
+                transform-rotation: root.busy ? 360deg : 0deg;
+                animate transform-rotation {
+                    duration: 900ms;
+                    iteration-count: -1;
+                    angle-interpolation: linear;
+                    enabled: root.busy;
+                }
             }
         }
 
         Text {
             text: root.text;
-            color: root.primary ? #ffffff : (root.danger ? #dc2626 : #1e293b);
+            color: root.primary ? Theme.on-accent : (root.danger ? Theme.danger : Theme.text-primary);
             font-size: 14px;
             font-weight: 600;
             vertical-alignment: center;
@@ -136,6 +148,7 @@ component SettingsCheckBox inherits Rectangle {
     background: #ffffff00;
 
     ta-chk := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         enabled: root.enabled;
         clicked => {
             root.checked = !root.checked;
@@ -151,10 +164,10 @@ component SettingsCheckBox inherits Rectangle {
                 width: 18px;
                 height: 18px;
                 border-radius: 5px;
-                background: !root.enabled ? #f1f5f9
-                    : (root.checked ? #2563eb : (ta-chk.has-hover ? #f8fafc : #ffffff));
+                background: !root.enabled ? Theme.surface-hover
+                    : (root.checked ? Theme.accent : (ta-chk.has-hover ? Theme.surface-hover : Theme.surface));
                 border-width: root.checked ? 0px : 1.5px;
-                border-color: !root.enabled ? #cbd5e1 : (ta-chk.has-hover ? #94a3b8 : #cbd5e1);
+                border-color: !root.enabled ? Theme.card-border : (ta-chk.has-hover ? Theme.icon-subtle : Theme.border-strong);
                 animate background { duration: 120ms; }
 
                 if root.checked: Image {
@@ -163,7 +176,7 @@ component SettingsCheckBox inherits Rectangle {
                     width: 11px;
                     height: 11px;
                     source: @image-url("../icons/check.svg");
-                    colorize: #ffffff;
+                    colorize: Theme.on-accent;
                 }
             }
         }
@@ -187,10 +200,14 @@ export component SettingsView inherits Rectangle {
     in-out property <int> source-lang-index: 0;
     in-out property <int> target-lang-index: 1;
     in-out property <int> interface-language-index: 0;
+    in-out property <int> theme-mode-index: 0;
 
     in property <string> active-models-text: "Whisper base.en";
-    in property <string> status-text: "";
+    in property <string> app-version: "";
+    in-out property <string> status-text: "";
     in property <bool> status-is-error: false;
+    in property <bool> is-scanning-devices: false;
+    private property <bool> scan-spinner-minimum: false;
     in-out property <bool> overlay-open: false;
     in-out property <bool> gloss-enabled: false;
     in property <bool> is-recording: false;
@@ -213,12 +230,35 @@ export component SettingsView inherits Rectangle {
     callback toggle-noise-canceling(bool);
     callback languages-changed(int, int);
     callback interface-language-changed(int);
+    callback theme-mode-changed(int);
     callback toggle-overlay();
     callback open-models();
+    callback open-link(string);
     callback refresh-devices();
     callback clear-session();
 
-    background: #ffffff;
+    background: Theme.bg;
+
+    settings-status-dismiss-timer := Timer {
+        interval: 3s;
+        running: false;
+        triggered() => { root.status-text = ""; }
+    }
+
+    scan-spinner-minimum-timer := Timer {
+        interval: 500ms;
+        running: root.scan-spinner-minimum;
+        triggered() => { root.scan-spinner-minimum = false; }
+    }
+
+    changed status-text => {
+        if root.status-text != "" {
+            settings-status-dismiss-timer.stop();
+            settings-status-dismiss-timer.start();
+        } else {
+            settings-status-dismiss-timer.stop();
+        }
+    }
 
     VerticalLayout {
         spacing: 0;
@@ -226,7 +266,7 @@ export component SettingsView inherits Rectangle {
         // --- Top Bar ---
         Rectangle {
             height: 64px;
-            background: #ffffff;
+            background: Theme.surface;
 
             HorizontalLayout {
                 padding-left: 32px;
@@ -234,10 +274,18 @@ export component SettingsView inherits Rectangle {
                 alignment: space-between;
 
                 HorizontalLayout {
-                    spacing: 16px;
+                    spacing: 12px;
+
+                    Image {
+                        width: 24px;
+                        height: 17px;
+                        image-fit: contain;
+                        source: Theme.dark ? @image-url("../../assets/app-icon-mark.png") : @image-url("../../assets/app-icon-mark-dark.png");
+                        cross-axis-self-alignment: center;
+                    }
 
                     Text {
-                        text: "Meeting Notes";
+                        text: Theme.app-name;
                         color: Theme.text-primary;
                         font-size: 20px;
                         font-weight: 700;
@@ -252,6 +300,7 @@ export component SettingsView inherits Rectangle {
                     }
 
                     TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
                         clicked => { root.back-clicked(); }
                         HorizontalLayout {
                             spacing: 8px;
@@ -264,12 +313,12 @@ export component SettingsView inherits Rectangle {
                                     source: @image-url("../icons/arrow-left.svg");
                                     width: 14px;
                                     height: 14px;
-                                    colorize: #475569;
+                                    colorize: Theme.icon-muted;
                                 }
                             }
                             Text {
                                 text: Localization.text("Back to meeting");
-                                color: #475569;
+                                color: Theme.text-secondary;
                                 font-size: 14px;
                                 font-weight: 500;
                                 vertical-alignment: center;
@@ -300,6 +349,53 @@ export component SettingsView inherits Rectangle {
             background: Theme.divider;
         }
 
+        // --- Settings Status Toast ---
+        if root.status-text != "": Rectangle {
+            height: 42px;
+            background: root.status-is-error ? Theme.danger-soft : Theme.success-soft;
+
+            HorizontalLayout {
+                padding-left: 32px;
+                padding-right: 24px;
+                alignment: space-between;
+
+                Text {
+                    text: root.status-text;
+                    color: root.status-is-error ? Theme.danger : Theme.success;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    background: ta-dismiss-status.has-hover ? Theme.surface-hover : #ffffff00;
+                    ta-dismiss-status := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.status-text = ""; }
+                    }
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 12px;
+                        height: 12px;
+                        source: @image-url("../icons/x-lg.svg");
+                        colorize: root.status-is-error ? Theme.danger : Theme.success;
+                    }
+                }
+            }
+        }
+
+        if root.status-text != "": Rectangle {
+            height: 1px;
+            background: root.status-is-error ? Theme.danger-border : Theme.success-border;
+        }
+
         // --- Main Area (Sidebar + Content) ---
         HorizontalLayout {
             vertical-stretch: 1;
@@ -307,7 +403,7 @@ export component SettingsView inherits Rectangle {
             // --- Left Sidebar ---
             Rectangle {
                 width: 230px;
-                background: #fbfcfd;
+                background: Theme.surface-subtle;
 
                 HorizontalLayout {
                     alignment: end;
@@ -379,9 +475,13 @@ export component SettingsView inherits Rectangle {
             // --- Right Content Area ---
             Rectangle {
                 horizontal-stretch: 1;
-                background: #ffffff;
+                background: Theme.bg;
 
                 VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
                     padding-left: 48px;
                     padding-right: 64px;
                     padding-top: 32px;
@@ -502,11 +602,11 @@ export component SettingsView inherits Rectangle {
                             // Microphone Input Level Monitor
                             HorizontalLayout {
                                 property <bool> mic-active: root.mic-check-active || (root.is-recording && root.secondary-device-index > 0);
-                                property <color> level-color: !mic-active ? #94a3b8
-                                    : (root.mic-level >= 0.82 ? #ef4444
-                                    : (root.mic-level >= 0.62 ? #f59e0b
-                                    : (root.mic-level >= 0.36 ? #10b981
-                                    : (root.mic-level >= 0.03 ? #0ea5e9 : #94a3b8))));
+                                property <color> level-color: !mic-active ? Theme.icon-subtle
+                                    : (root.mic-level >= 0.82 ? Theme.meter-peak
+                                    : (root.mic-level >= 0.62 ? Theme.meter-loud
+                                    : (root.mic-level >= 0.36 ? Theme.meter-mid
+                                    : (root.mic-level >= 0.03 ? Theme.meter-soft : Theme.icon-subtle))));
                                 property <string> level-badge: !mic-active ? Localization.text("Idle")
                                     : (root.mic-level >= 0.62 ? Localization.text("Strong")
                                     : (root.mic-level >= 0.36 ? Localization.text("Normal")
@@ -525,7 +625,7 @@ export component SettingsView inherits Rectangle {
                                                 width: 7px;
                                                 height: 7px;
                                                 border-radius: 3.5px;
-                                                background: !mic-active ? (root.is-recording && root.secondary-device-index == 0 ? #f59e0b : #cbd5e1)
+                                                background: !mic-active ? (root.is-recording && root.secondary-device-index == 0 ? Theme.meter-loud : Theme.meter-unlit)
                                                     : level-color;
                                                 animate background { duration: 100ms; }
                                             }
@@ -564,7 +664,7 @@ export component SettingsView inherits Rectangle {
                                         Rectangle {
                                             horizontal-stretch: 1;
                                             height: 30px;
-                                            background: #f8fafc;
+                                            background: Theme.surface-alt;
                                             border-width: 1px;
                                             border-color: Theme.card-border;
                                             border-radius: 8px;
@@ -580,7 +680,7 @@ export component SettingsView inherits Rectangle {
                                                     Rectangle {
                                                         height: 8px;
                                                         border-radius: 4px;
-                                                        background: #e2e8f0;
+                                                        background: Theme.meter-idle;
                                                         clip: true;
 
                                                         Rectangle {
@@ -629,10 +729,13 @@ export component SettingsView inherits Rectangle {
                                 spacing: 16px;
 
                                 VerticalLayout {
+                                    min-width: 0px;
+                                    preferred-width: 0px;
                                     horizontal-stretch: 1;
                                     spacing: 6px;
                                     Text { text: Localization.text("Source language"); color: Theme.text-primary; font-size: 13px; font-weight: 500; }
                                     SelectBox {
+                                        horizontal-stretch: 1;
                                         header-title: Localization.text("Source language");
                                         options: root.language-options;
                                         selected-index <=> root.source-lang-index;
@@ -645,6 +748,7 @@ export component SettingsView inherits Rectangle {
                                     alignment: end;
                                     padding-bottom: 2px;
                                     TouchArea {
+                                        mouse-cursor: MouseCursor.pointer;
                                         width: 36px;
                                         height: 36px;
                                         clicked => {
@@ -657,24 +761,27 @@ export component SettingsView inherits Rectangle {
                                             width: parent.width;
                                             height: parent.height;
                                             border-radius: 18px;
-                                            background: #f1f5f9;
+                                            background: Theme.surface-hover;
                                             Image {
                                                 x: (parent.width - self.width) / 2;
                                                 y: (parent.height - self.height) / 2;
                                                 source: @image-url("../icons/arrow-left-right.svg");
                                                 width: 16px;
                                                 height: 16px;
-                                                colorize: #475569;
+                                                colorize: Theme.icon-muted;
                                             }
                                         }
                                     }
                                 }
 
                                 VerticalLayout {
+                                    min-width: 0px;
+                                    preferred-width: 0px;
                                     horizontal-stretch: 1;
                                     spacing: 6px;
                                     Text { text: Localization.text("Translate to"); color: Theme.text-primary; font-size: 13px; font-weight: 500; }
                                     SelectBox {
+                                        horizontal-stretch: 1;
                                         header-title: Localization.text("Translate to");
                                         options: root.language-options;
                                         selected-index <=> root.target-lang-index;
@@ -708,13 +815,14 @@ export component SettingsView inherits Rectangle {
                                     Text { text: Localization.text("Engine active") + ": " + root.active-models-text; color: Theme.text-muted; font-size: 12px; }
                                 }
                                 TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
                                     width: 440px;
                                     height: 40px;
                                     clicked => { root.open-models(); }
                                     Rectangle {
                                         width: parent.width;
                                         height: parent.height;
-                                        background: #ffffff;
+                                        background: Theme.surface;
                                         border-width: 1px;
                                         border-color: Theme.card-border;
                                         border-radius: 8px;
@@ -734,7 +842,7 @@ export component SettingsView inherits Rectangle {
                                                 spacing: 6px;
                                                 Text {
                                                     text: Localization.text("Manage models");
-                                                    color: #2563eb;
+                                                    color: Theme.accent;
                                                     font-size: 13px;
                                                     font-weight: 600;
                                                     vertical-alignment: center;
@@ -748,7 +856,7 @@ export component SettingsView inherits Rectangle {
                                                         width: 14px;
                                                         height: 14px;
                                                         source: @image-url("../icons/gear.svg");
-                                                        colorize: #2563eb;
+                                                        colorize: Theme.accent;
                                                     }
                                                 }
                                             }
@@ -771,10 +879,15 @@ export component SettingsView inherits Rectangle {
                         HorizontalLayout {
                             vertical-stretch: 0;
                             spacing: 16px;
+                            // Keep both select columns equal so their intrinsic text widths do not move the controls.
                             VerticalLayout {
-                                horizontal-stretch: 1; spacing: 6px;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                horizontal-stretch: 1;
+                                spacing: 6px;
                                 Text { text: Localization.text("Source Language"); color: Theme.text-primary; font-size: 13px; font-weight: 600; }
                                 SelectBox {
+                                    horizontal-stretch: 1;
                                     header-title: Localization.text("Source language");
                                     options: root.language-options; selected-index <=> root.source-lang-index; selected-value: root.source-language-label;
                                     selected(_) => { root.languages-changed(root.source-lang-index, root.target-lang-index); }
@@ -784,6 +897,7 @@ export component SettingsView inherits Rectangle {
                                 alignment: end;
                                 padding-bottom: 2px;
                                 TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
                                     width: 36px;
                                     height: 36px;
                                     clicked => {
@@ -796,22 +910,26 @@ export component SettingsView inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         border-radius: 18px;
-                                        background: #f1f5f9;
+                                        background: Theme.surface-hover;
                                         Image {
                                             x: (parent.width - self.width) / 2;
                                             y: (parent.height - self.height) / 2;
                                             source: @image-url("../icons/arrow-left-right.svg");
                                             width: 16px;
                                             height: 16px;
-                                            colorize: #475569;
+                                            colorize: Theme.icon-muted;
                                         }
                                     }
                                 }
                             }
                             VerticalLayout {
-                                horizontal-stretch: 1; spacing: 6px;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                horizontal-stretch: 1;
+                                spacing: 6px;
                                 Text { text: Localization.text("Target Language"); color: Theme.text-primary; font-size: 13px; font-weight: 600; }
                                 SelectBox {
+                                    horizontal-stretch: 1;
                                     header-title: Localization.text("Target language");
                                     options: root.language-options; selected-index <=> root.target-lang-index; selected-value: root.target-language-label;
                                     selected(_) => { root.languages-changed(root.source-lang-index, root.target-lang-index); }
@@ -882,7 +1000,47 @@ export component SettingsView inherits Rectangle {
                                     options: ["English", "Bahasa Indonesia"];
                                     selected-index <=> root.interface-language-index;
                                     selected-value: root.interface-language-index == 1 ? "Bahasa Indonesia" : "English";
-                                    selected(value) => { root.interface-language-changed(value == "Bahasa Indonesia" ? 1 : 0); }
+                                    selected(value) => {
+                                        let index = value == "Bahasa Indonesia" ? 1 : 0;
+                                        root.interface-language-index = index;
+                                        root.interface-language-changed(index);
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.divider; }
+                        HorizontalLayout {
+                            height: 56px;
+                            vertical-stretch: 0;
+                            alignment: space-between;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 3px;
+                                Text { text: Localization.text("Appearance"); color: Theme.text-primary; font-size: 14px; font-weight: 500; }
+                                Text { text: Localization.text("Choose whether the interface follows your system appearance or uses Light or Dark mode."); color: Theme.text-muted; font-size: 12px; }
+                            }
+                            VerticalLayout {
+                                width: 260px;
+                                alignment: center;
+                                SelectBox {
+                                    header-title: Localization.text("Appearance");
+                                    options: [
+                                        Localization.text("System"),
+                                        Localization.text("Light"),
+                                        Localization.text("Dark"),
+                                    ];
+                                    selected-index <=> root.theme-mode-index;
+                                    selected-value: root.theme-mode-index == 1
+                                        ? Localization.text("Light")
+                                        : (root.theme-mode-index == 2 ? Localization.text("Dark") : Localization.text("System"));
+                                    selected(value) => {
+                                        let index = value == Localization.text("Light")
+                                            ? 1
+                                            : (value == Localization.text("Dark") ? 2 : 0);
+                                        root.theme-mode-index = index;
+                                        root.theme-mode-changed(index);
+                                    }
                                 }
                             }
                         }
@@ -926,7 +1084,11 @@ export component SettingsView inherits Rectangle {
                                     icon: @image-url("../icons/refresh.svg");
                                     has-icon: true;
                                     primary: false;
-                                    clicked => { root.refresh-devices(); }
+                                    busy: root.is-scanning-devices || root.scan-spinner-minimum;
+                                    clicked => {
+                                        root.scan-spinner-minimum = true;
+                                        root.refresh-devices();
+                                    }
                                 }
                             }
                         }
@@ -949,7 +1111,7 @@ export component SettingsView inherits Rectangle {
         // --- Bottom Actions Bar ---
         Rectangle {
             height: 68px;
-            background: #ffffff;
+            background: Theme.surface;
 
             VerticalLayout {
                 alignment: center;
@@ -958,29 +1120,68 @@ export component SettingsView inherits Rectangle {
                     padding-right: 48px;
                     spacing: 16px;
 
-                    HorizontalLayout {
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        alignment: start;
-                        spacing: 8px;
+                        alignment: center;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 5px;
 
-                        if root.status-text != "": VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 7px;
-                                height: 7px;
-                                border-radius: 3.5px;
-                                background: root.status-is-error ? Theme.danger : Theme.success;
+                            Text {
+                                text: root.app-version;
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                height: 18px;
+                                vertical-alignment: center;
                             }
-                        }
 
-                        if root.status-text != "": Text {
-                            horizontal-stretch: 1;
-                            text: root.status-text;
-                            color: root.status-is-error ? Theme.danger : Theme.text-muted;
-                            font-size: 13px;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                            overflow: elide;
+                            Text {
+                                text: "·";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                height: 18px;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: "made with";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                height: 18px;
+                                vertical-alignment: center;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: @image-url("../icons/heart-fill.svg");
+                                    colorize: Theme.danger;
+                                }
+                            }
+
+                            Text {
+                                text: "by";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                height: 18px;
+                                vertical-alignment: center;
+                            }
+
+                            TouchArea {
+                                width: website-link.preferred-width;
+                                height: 18px;
+                                mouse-cursor: pointer;
+                                clicked => { root.open-link("https://imronrosadi.com"); }
+                                website-link := Text {
+                                    text: "imronrosadi.com";
+                                    color: Theme.accent-text;
+                                    font-size: 12px;
+                                    height: 18px;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
                     }
 

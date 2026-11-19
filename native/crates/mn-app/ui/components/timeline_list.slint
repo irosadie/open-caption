@@ -41,13 +41,14 @@ export component TimelineList inherits Rectangle {
                     width: hist-link.preferred-width + 16px;
                     height: 26px;
                     border-radius: 6px;
-                    background: ta-open-hist.has-hover ? #eff6ff : #f8fafc;
+                    background: ta-open-hist.has-hover ? Theme.accent-soft : Theme.surface-alt;
                     border-width: 1px;
-                    border-color: ta-open-hist.has-hover ? #bfdbfe : Theme.card-border;
+                    border-color: ta-open-hist.has-hover ? Theme.accent-border : Theme.card-border;
                     animate background { duration: 100ms; }
                     animate border-color { duration: 100ms; }
 
                     ta-open-hist := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
                         clicked => { root.open-history(); }
                     }
 
@@ -71,7 +72,7 @@ export component TimelineList inherits Rectangle {
                 x: 0px;
                 y: 8px;
                 text: Localization.text("No transcript yet.");
-                color: #94a3b8;
+                color: Theme.icon-subtle;
                 font-size: 15px;
                 vertical-alignment: top;
             }
@@ -102,6 +103,7 @@ export component TimelineList inherits Rectangle {
                             background: Theme.divider;
                         }
                         TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
                             width: 100px;
                             height: 24px;
                             clicked => {

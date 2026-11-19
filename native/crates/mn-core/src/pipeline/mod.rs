@@ -80,7 +80,170 @@ struct SegmentState {
     item: CaptionItem,
     stable: Vec<SpokenWord>,
     tentative: Vec<SpokenWord>,
+    locked_source_prefix: String,
+    locked_translated_prefix: String,
     last_translated_source: String,
+    last_translated_target: String,
+}
+
+impl SegmentState {
+    fn clear_translation_state(&mut self) {
+        self.locked_source_prefix.clear();
+        self.locked_translated_prefix.clear();
+        self.last_translated_source.clear();
+        self.last_translated_target.clear();
+    }
+}
+
+const CLAUSE_LOCK_MIN_WORDS: usize = 6;
+const CLAUSE_ACTIVE_TARGET_WORDS: usize = 5;
+
+fn is_clause_break_token(token: &str) -> bool {
+    let trimmed = token.trim();
+    if trimmed.ends_with([',', '.', ';', ':', '?', '!', '—']) {
+        return true;
+    }
+    let lower = trimmed
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "and"
+            | "but"
+            | "because"
+            | "so"
+            | "then"
+            | "while"
+            | "when"
+            | "where"
+            | "which"
+            | "that"
+            | "although"
+            | "though"
+            | "however"
+            | "therefore"
+            | "if"
+            | "unless"
+            | "since"
+    )
+}
+
+/// Checks if `last_translated_source` has grown past a natural clause boundary (or >= 8 words)
+/// and is still a prefix of the current `full_text`. If so, returns `(prefix_to_lock, active_tail)`.
+fn maybe_split_clause_window<'a>(
+    full_text: &'a str,
+    locked_source_prefix: &str,
+    last_translated_source: &str,
+) -> Option<(String, &'a str)> {
+    if last_translated_source.is_empty() || last_translated_source == locked_source_prefix {
+        return None;
+    }
+    let rest_after_prev = full_text.strip_prefix(last_translated_source)?.trim_start();
+    if rest_after_prev.is_empty() {
+        return None;
+    }
+
+    let unlocked_prev = if locked_source_prefix.is_empty() {
+        last_translated_source
+    } else {
+        last_translated_source
+            .strip_prefix(locked_source_prefix)
+            .map(str::trim_start)
+            .unwrap_or(last_translated_source)
+    };
+
+    let unlocked_word_count = unlocked_prev.split_whitespace().count();
+    let new_tail_words = rest_after_prev.split_whitespace().count();
+    let ends_on_clause_boundary = unlocked_prev
+        .split_whitespace()
+        .last()
+        .is_some_and(is_clause_break_token)
+        || rest_after_prev
+            .split_whitespace()
+            .next()
+            .is_some_and(is_clause_break_token);
+
+    if (unlocked_word_count >= CLAUSE_LOCK_MIN_WORDS && ends_on_clause_boundary)
+        || (unlocked_word_count >= 8 && new_tail_words >= 2)
+        || unlocked_word_count >= CLAUSE_LOCK_MIN_WORDS + CLAUSE_ACTIVE_TARGET_WORDS
+    {
+        Some((last_translated_source.to_string(), rest_after_prev))
+    } else {
+        None
+    }
+}
+
+/// Builds an immediate 0ms translation draft by combining the latest sentence/clause translation
+/// with glossary meanings for any newly spoken trailing words (or synthesizing a full draft when
+/// no sentence translation has arrived yet and >= 50% of words have glossary meanings).
+fn compose_progressive_translation(
+    full_text: &str,
+    entries: &[ crate::domain::GlossEntry ],
+    last_translated_source: &str,
+    last_translated_target: &str,
+) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
+
+    if !last_translated_target.is_empty() && !last_translated_source.is_empty() {
+        if full_text == last_translated_source {
+            return Some(last_translated_target.to_string());
+        }
+        if let Some(untranslated_tail) = full_text.strip_prefix(last_translated_source) {
+            let tail_word_count = untranslated_tail.split_whitespace().count();
+            if tail_word_count == 0 {
+                return Some(last_translated_target.to_string());
+            }
+            // Collect glossary meanings from the trailing entries corresponding to the new words.
+            let mut remaining = tail_word_count;
+            let mut tail_parts: Vec<&str> = Vec::new();
+            for entry in entries.iter().rev() {
+                if remaining == 0 {
+                    break;
+                }
+                let entry_words = entry.en.split_whitespace().count().max(1);
+                if !entry.id.trim().is_empty() {
+                    tail_parts.push(entry.id.trim());
+                }
+                remaining = remaining.saturating_sub(entry_words);
+            }
+            if tail_parts.is_empty() {
+                return Some(last_translated_target.to_string());
+            }
+            tail_parts.reverse();
+            return Some(format!(
+                "{} {}",
+                last_translated_target.trim_end(),
+                tail_parts.join(" ")
+            ));
+        }
+    }
+
+    // No sentence translation has arrived yet: synthesize an instant glossary draft if
+    // enough content tokens are already seeded in the lexicon/cache (without partial blanks).
+    let mut non_article_total = 0usize;
+    let mut resolved_parts: Vec<&str> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let lower = entry
+            .en
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_ascii_lowercase();
+        let is_article = matches!(lower.as_str(), "a" | "an" | "the");
+        if !is_article {
+            non_article_total += 1;
+        }
+        if !entry.id.trim().is_empty() {
+            resolved_parts.push(entry.id.trim());
+        }
+    }
+    if non_article_total > 0
+        && resolved_parts.len() == non_article_total
+    {
+        Some(resolved_parts.join(" "))
+    } else {
+        None
+    }
 }
 
 struct DecodeJob {
@@ -108,7 +271,9 @@ struct TranslateJob {
 struct PartialTranslateJob {
     seg_key: (ChannelRole, usize),
     item_id: u64,
-    text: String,
+    full_source_text: String,
+    locked_translated_prefix: String,
+    active_clause_text: String,
     source_lang: String,
     target_lang: String,
     epoch: u64,
@@ -289,7 +454,7 @@ impl TranscribePipeline {
                 for (&seg_key, seg) in st.active_segments.iter_mut() {
                     seg.item.source_lang = pair.source.clone();
                     seg.item.target_lang = pair.target.clone();
-                    seg.last_translated_source.clear();
+                    seg.clear_translation_state();
                     seg.item.indonesian.clear();
                     seg.item.translation_status = if same_lang {
                         TranslationStatus::Ready
@@ -309,6 +474,16 @@ impl TranscribePipeline {
                                 &pair.target,
                             )
                         };
+                        if !same_lang
+                            && let Some(draft) = compose_progressive_translation(
+                                &seg.item.english,
+                                &seeded.entries,
+                                "",
+                                "",
+                            )
+                        {
+                            seg.item.indonesian = draft;
+                        }
                         seg.item.words = if seeded.entries.is_empty() {
                             None
                         } else {
@@ -347,6 +522,12 @@ impl TranscribePipeline {
                             &pair.target,
                         )
                     };
+                    if !same_lang
+                        && let Some(draft) =
+                            compose_progressive_translation(&last.english, &seeded.entries, "", "")
+                    {
+                        last.indonesian = draft;
+                    }
                     last.words = if seeded.entries.is_empty() {
                         None
                     } else {
@@ -378,7 +559,9 @@ impl TranscribePipeline {
                         let _ = ptx.try_send(PartialTranslateJob {
                             seg_key,
                             item_id: item.id,
-                            text: item.english.clone(),
+                            full_source_text: item.english.clone(),
+                            locked_translated_prefix: String::new(),
+                            active_clause_text: item.english.clone(),
                             source_lang: item.source_lang.clone(),
                             target_lang: item.target_lang.clone(),
                             epoch: item.epoch,
@@ -491,7 +674,7 @@ impl TranscribePipeline {
 
         let mut handles = Vec::new();
         handles.extend(self.spawn_token_workers(token_rx));
-        handles.push(self.spawn_partial_translate_worker(partial_translate_rx));
+        handles.extend(self.spawn_partial_translate_workers(partial_translate_rx));
         handles.extend(self.spawn_translate_workers(translate_rx));
         handles.push(self.spawn_speaker_worker(speaker_rx, translate_tx.clone(), token_tx.clone()));
         handles.push(self.spawn_decode_worker(
@@ -581,7 +764,10 @@ impl TranscribePipeline {
                 item,
                 stable: Vec::new(),
                 tentative: Vec::new(),
+                locked_source_prefix: String::new(),
+                locked_translated_prefix: String::new(),
                 last_translated_source: String::new(),
+                last_translated_target: String::new(),
             },
         );
     }
@@ -934,8 +1120,19 @@ impl TranscribePipeline {
                                 &seg.item.source_lang,
                                 &seg.item.target_lang,
                             );
-                            let already_translated = !seg.item.indonesian.is_empty()
-                                && seg.last_translated_source == text;
+                            let already_translated = !seg.last_translated_target.is_empty()
+                                && seg.last_translated_source == text
+                                && seg.locked_source_prefix.is_empty();
+                            if seg.item.source_lang != seg.item.target_lang {
+                                if let Some(prog) = compose_progressive_translation(
+                                    &text,
+                                    &seeded.entries,
+                                    &seg.last_translated_source,
+                                    &seg.last_translated_target,
+                                ) {
+                                    seg.item.indonesian = prog;
+                                }
+                            }
                             seg.item.english = text;
                             seg.item.words = if seeded.entries.is_empty() {
                                 None
@@ -970,7 +1167,15 @@ impl TranscribePipeline {
                             trim_old_history_glosses(&mut st.history);
                             (
                                 Some((combined, duration)),
-                                Some((true, item_clone, seeded.misses, lang_rev, !already_translated)),
+                                Some((
+                                    true,
+                                    item_clone,
+                                    seeded.misses,
+                                    lang_rev,
+                                    !already_translated,
+                                    String::new(),
+                                    String::new(),
+                                )),
                             )
                         } else {
                             let mut agreed = 0usize;
@@ -996,8 +1201,43 @@ impl TranscribePipeline {
                                 &seg.item.source_lang,
                                 &seg.item.target_lang,
                             );
+                            if !seg.last_translated_target.is_empty()
+                                && let Some((new_locked_src, _)) = maybe_split_clause_window(
+                                    &text,
+                                    &seg.locked_source_prefix,
+                                    &seg.last_translated_source,
+                                )
+                            {
+                                seg.locked_source_prefix = new_locked_src;
+                                seg.locked_translated_prefix = seg.last_translated_target.clone();
+                            }
+                            let (locked_translated_prefix, active_clause_text) =
+                                if !seg.locked_source_prefix.is_empty() {
+                                    if let Some(tail) =
+                                        text.strip_prefix(&seg.locked_source_prefix).map(str::trim_start)
+                                        && !tail.is_empty()
+                                    {
+                                        (seg.locked_translated_prefix.clone(), tail.to_string())
+                                    } else {
+                                        seg.locked_source_prefix.clear();
+                                        seg.locked_translated_prefix.clear();
+                                        (String::new(), text.clone())
+                                    }
+                                } else {
+                                    (String::new(), text.clone())
+                                };
                             let needs_partial_translate = seg.item.source_lang != seg.item.target_lang
                                 && text != seg.last_translated_source;
+                            if seg.item.source_lang != seg.item.target_lang {
+                                if let Some(prog) = compose_progressive_translation(
+                                    &text,
+                                    &seeded.entries,
+                                    &seg.last_translated_source,
+                                    &seg.last_translated_target,
+                                ) {
+                                    seg.item.indonesian = prog;
+                                }
+                            }
                             seg.item.english = text;
                             seg.item.words = if seeded.entries.is_empty() {
                                 None
@@ -1020,12 +1260,29 @@ impl TranscribePipeline {
                             };
                             (
                                 None,
-                                Some((false, seg.item.clone(), seeded.misses, lang_rev, needs_partial_translate)),
+                                Some((
+                                    false,
+                                    seg.item.clone(),
+                                    seeded.misses,
+                                    lang_rev,
+                                    needs_partial_translate,
+                                    locked_translated_prefix,
+                                    active_clause_text,
+                                )),
                             )
                         }
                     };
 
-                    let Some((is_final, item, misses, lang_rev, needs_sentence_translate)) = published_item else {
+                    let Some((
+                        is_final,
+                        item,
+                        misses,
+                        lang_rev,
+                        needs_sentence_translate,
+                        locked_translated_prefix,
+                        active_clause_text,
+                    )) = published_item
+                    else {
                         continue;
                     };
 
@@ -1036,7 +1293,9 @@ impl TranscribePipeline {
                                 let _ = partial_translate_tx.try_send(PartialTranslateJob {
                                     seg_key,
                                     item_id: item.id,
-                                    text: item.english.clone(),
+                                    full_source_text: item.english.clone(),
+                                    locked_translated_prefix,
+                                    active_clause_text,
                                     source_lang: item.source_lang.clone(),
                                     target_lang: item.target_lang.clone(),
                                     epoch: item.epoch,
@@ -1221,8 +1480,30 @@ impl TranscribePipeline {
                                         &first_upd.source_lang,
                                         &first_upd.target_lang,
                                     );
+                                    let draft1 = if first_upd.source_lang != first_upd.target_lang {
+                                        compose_progressive_translation(
+                                            &first_text,
+                                            &seeded1.entries,
+                                            "",
+                                            "",
+                                        )
+                                        .unwrap_or_default()
+                                    } else {
+                                        String::new()
+                                    };
+                                    let draft2 = if first_upd.source_lang != first_upd.target_lang {
+                                        compose_progressive_translation(
+                                            &second_text,
+                                            &seeded2.entries,
+                                            "",
+                                            "",
+                                        )
+                                        .unwrap_or_default()
+                                    } else {
+                                        String::new()
+                                    };
                                     first_upd.english = first_text;
-                                    first_upd.indonesian.clear();
+                                    first_upd.indonesian = draft1;
                                     let second_start_ms = ((second_sample.saturating_sub(sample_origin) as u64 * 1000) / SAMPLE_RATE as u64) as i64;
                                     first_upd.words = if seeded1.entries.is_empty() {
                                         None
@@ -1245,7 +1526,7 @@ impl TranscribePipeline {
                                         relative_time: rel2,
                                         duration: dur2,
                                         english: second_text,
-                                        indonesian: String::new(),
+                                        indonesian: draft2,
                                         words: if seeded2.entries.is_empty() {
                                             None
                                         } else {
@@ -1366,99 +1647,143 @@ impl TranscribePipeline {
             .expect("spawn speaker worker")
     }
 
-    fn spawn_partial_translate_worker(
+    fn spawn_partial_translate_workers(
         &self,
         rx: Receiver<PartialTranslateJob>,
-    ) -> JoinHandle<()> {
-        let state = self.state.clone();
-        let epoch_ref = self.epoch.clone();
-        let event_tx = self.event_tx.clone();
+    ) -> Vec<JoinHandle<()>> {
+        (0..2)
+            .map(|idx| {
+                let rx = rx.clone();
+                let state = self.state.clone();
+                let epoch_ref = self.epoch.clone();
+                let event_tx = self.event_tx.clone();
 
-        thread::Builder::new()
-            .name("mn-translate-partial".to_string())
-            .spawn(move || {
-                let mut backlog: HashMap<(ChannelRole, usize), PartialTranslateJob> =
-                    HashMap::new();
+                thread::Builder::new()
+                    .name(format!("mn-translate-partial-{idx}"))
+                    .spawn(move || {
+                        let mut backlog: HashMap<(ChannelRole, usize), PartialTranslateJob> =
+                            HashMap::new();
 
-                loop {
-                    // Take a pending coalesced job or block waiting for the next one.
-                    let mut job = if let Some(key) = backlog.keys().next().copied() {
-                        backlog.remove(&key).unwrap()
-                    } else {
-                        match rx.recv() {
-                            Ok(j) => j,
-                            Err(_) => break,
+                        loop {
+                            // Take a pending coalesced job or block waiting for the next one.
+                            let mut job = if let Some(key) = backlog.keys().next().copied() {
+                                backlog.remove(&key).unwrap()
+                            } else {
+                                match rx.recv() {
+                                    Ok(j) => j,
+                                    Err(_) => break,
+                                }
+                            };
+
+                            // Drain queued updates so we always translate the newest text per active segment.
+                            while let Ok(newer) = rx.try_recv() {
+                                if newer.seg_key == job.seg_key {
+                                    job = newer;
+                                } else {
+                                    backlog.insert(newer.seg_key, newer);
+                                }
+                            }
+
+                            let is_fresh_before = job.epoch == epoch_ref.load(Ordering::SeqCst)
+                                && state.lock().languages.revision == job.lang_revision;
+                            if !is_fresh_before {
+                                continue;
+                            }
+
+                            let translated = job
+                                .translator
+                                .translate_partial(
+                                    &job.active_clause_text,
+                                    &job.source_lang,
+                                    &job.target_lang,
+                                )
+                                .unwrap_or_default()
+                                .trim()
+                                .to_string();
+
+                            if translated.is_empty() {
+                                continue;
+                            }
+
+                            let full_translated = if job.locked_translated_prefix.is_empty() {
+                                translated
+                            } else {
+                                format!(
+                                    "{} {}",
+                                    job.locked_translated_prefix.trim_end(),
+                                    translated
+                                )
+                            };
+
+                            let (partial_upd, final_upd) = {
+                                let mut st = state.lock();
+                                if job.epoch != epoch_ref.load(Ordering::SeqCst)
+                                    || st.languages.revision != job.lang_revision
+                                {
+                                    continue;
+                                }
+
+                                if let Some(seg) = st.active_segments.get_mut(&job.seg_key)
+                                    && seg.item.id == job.item_id
+                                    && seg.item.source_lang == job.source_lang
+                                    && seg.item.target_lang == job.target_lang
+                                {
+                                    if seg.last_translated_target.is_empty()
+                                        || job.full_source_text.len()
+                                            >= seg.last_translated_source.len()
+                                    {
+                                        seg.last_translated_source = job.full_source_text;
+                                        seg.last_translated_target = full_translated.clone();
+                                        let entries = seg.item.words.as_deref().unwrap_or(&[]);
+                                        seg.item.indonesian = compose_progressive_translation(
+                                            &seg.item.english,
+                                            entries,
+                                            &seg.last_translated_source,
+                                            &seg.last_translated_target,
+                                        )
+                                        .unwrap_or(full_translated);
+                                        seg.item.revision += 1;
+                                        (Some(seg.item.clone()), None)
+                                    } else {
+                                        (None, None)
+                                    }
+                                } else if let Some(cur) = st.history.get_mut(&job.item_id)
+                                    && cur.epoch == job.epoch
+                                    && cur.source_lang == job.source_lang
+                                    && cur.target_lang == job.target_lang
+                                    && cur.translation_status != TranslationStatus::Ready
+                                {
+                                    let entries = cur.words.as_deref().unwrap_or(&[]);
+                                    cur.indonesian = compose_progressive_translation(
+                                        &cur.english,
+                                        entries,
+                                        &job.full_source_text,
+                                        &full_translated,
+                                    )
+                                    .unwrap_or(full_translated);
+                                    if cur.english == job.full_source_text
+                                        && job.locked_translated_prefix.is_empty()
+                                    {
+                                        cur.translation_status = TranslationStatus::Ready;
+                                    }
+                                    cur.revision += 1;
+                                    (None, Some(cur.clone()))
+                                } else {
+                                    (None, None)
+                                }
+                            };
+
+                            if let Some(upd) = partial_upd {
+                                let _ = event_tx.try_send(PipelineEvent::CaptionPartial(upd));
+                            }
+                            if let Some(upd) = final_upd {
+                                let _ = event_tx.send(PipelineEvent::CaptionUpdated(upd));
+                            }
                         }
-                    };
-
-                    // Drain queued updates so we always translate the newest text per active segment.
-                    while let Ok(newer) = rx.try_recv() {
-                        if newer.seg_key == job.seg_key {
-                            job = newer;
-                        } else {
-                            backlog.insert(newer.seg_key, newer);
-                        }
-                    }
-
-                    let is_fresh_before = job.epoch == epoch_ref.load(Ordering::SeqCst)
-                        && state.lock().languages.revision == job.lang_revision;
-                    if !is_fresh_before {
-                        continue;
-                    }
-
-                    let translated = job
-                        .translator
-                        .translate_partial(&job.text, &job.source_lang, &job.target_lang)
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string();
-
-                    if translated.is_empty() {
-                        continue;
-                    }
-
-                    let (partial_upd, final_upd) = {
-                        let mut st = state.lock();
-                        if job.epoch != epoch_ref.load(Ordering::SeqCst)
-                            || st.languages.revision != job.lang_revision
-                        {
-                            continue;
-                        }
-
-                        if let Some(seg) = st.active_segments.get_mut(&job.seg_key)
-                            && seg.item.id == job.item_id
-                            && seg.item.source_lang == job.source_lang
-                            && seg.item.target_lang == job.target_lang
-                        {
-                            seg.item.indonesian = translated;
-                            seg.last_translated_source = job.text;
-                            seg.item.revision += 1;
-                            (Some(seg.item.clone()), None)
-                        } else if let Some(cur) = st.history.get_mut(&job.item_id)
-                            && cur.epoch == job.epoch
-                            && cur.source_lang == job.source_lang
-                            && cur.target_lang == job.target_lang
-                            && cur.indonesian.is_empty()
-                            && cur.english == job.text
-                        {
-                            cur.indonesian = translated;
-                            cur.translation_status = TranslationStatus::Ready;
-                            cur.revision += 1;
-                            (None, Some(cur.clone()))
-                        } else {
-                            (None, None)
-                        }
-                    };
-
-                    if let Some(upd) = partial_upd {
-                        let _ = event_tx.try_send(PipelineEvent::CaptionPartial(upd));
-                    }
-                    if let Some(upd) = final_upd {
-                        let _ = event_tx.send(PipelineEvent::CaptionUpdated(upd));
-                    }
-                }
+                    })
+                    .expect("spawn partial translate worker")
             })
-            .expect("spawn partial translate worker")
+            .collect()
     }
 
     fn spawn_translate_workers(&self, rx: Receiver<TranslateJob>) -> Vec<JoinHandle<()>> {
@@ -1655,6 +1980,16 @@ impl TranscribePipeline {
                                         }
                                     }
                                     if any_changed {
+                                        if seg.item.source_lang != seg.item.target_lang
+                                            && let Some(prog) = compose_progressive_translation(
+                                                &seg.item.english,
+                                                words,
+                                                &seg.last_translated_source,
+                                                &seg.last_translated_target,
+                                            )
+                                        {
+                                            seg.item.indonesian = prog;
+                                        }
                                         seg.item.revision += 1;
                                         partials.push(seg.item.clone());
                                     }
@@ -1675,6 +2010,18 @@ impl TranscribePipeline {
                                         }
                                     }
                                     if any_changed {
+                                        if item.source_lang != item.target_lang
+                                            && item.translation_status == TranslationStatus::Pending
+                                            && item.indonesian.is_empty()
+                                            && let Some(prog) = compose_progressive_translation(
+                                                &item.english,
+                                                words,
+                                                "",
+                                                "",
+                                            )
+                                        {
+                                            item.indonesian = prog;
+                                        }
                                         item.revision += 1;
                                         finals.push(item.clone());
                                     }
@@ -1928,5 +2275,89 @@ mod tests {
         assert_eq!(seg.item.start_ms, 3000);
         drop(st);
         pipeline.stop_session();
+    }
+
+    #[test]
+    fn clause_chunking_and_progressive_translation_combine_seamlessly() {
+        use super::{compose_progressive_translation, maybe_split_clause_window};
+
+        // 1. When no sentence translation exists yet, compose_progressive_translation
+        // synthesizes an instant glossary draft ONLY if all non-article words are resolved.
+        let partial_entries = vec![
+            GlossEntry {
+                en: "hello".to_string(),
+                id: "halo".to_string(),
+            },
+            GlossEntry {
+                en: "unknownword".to_string(),
+                id: String::new(),
+            },
+        ];
+        assert_eq!(
+            compose_progressive_translation("hello unknownword", &partial_entries, "", ""),
+            None
+        );
+
+        let full_entries = vec![
+            GlossEntry {
+                en: "hello".to_string(),
+                id: "halo".to_string(),
+            },
+            GlossEntry {
+                en: "the".to_string(),
+                id: String::new(),
+            },
+            GlossEntry {
+                en: "world".to_string(),
+                id: "dunia".to_string(),
+            },
+        ];
+        assert_eq!(
+            compose_progressive_translation("hello the world", &full_entries, "", ""),
+            Some("halo dunia".to_string())
+        );
+
+        // 2. When a partial sentence translation already exists for a prefix, newly spoken
+        // trailing words with glossary hits are appended at 0ms while sentence translation runs.
+        let extended_entries = vec![
+            GlossEntry {
+                en: "we".to_string(),
+                id: "kami".to_string(),
+            },
+            GlossEntry {
+                en: "build".to_string(),
+                id: "membangun".to_string(),
+            },
+            GlossEntry {
+                en: "good".to_string(),
+                id: "bagus".to_string(),
+            },
+            GlossEntry {
+                en: "system".to_string(),
+                id: "sistem".to_string(),
+            },
+        ];
+        assert_eq!(
+            compose_progressive_translation(
+                "we build good system",
+                &extended_entries,
+                "we build",
+                "kami sedang membangun",
+            ),
+            Some("kami sedang membangun bagus sistem".to_string())
+        );
+
+        // 3. Clause window splitting locks a translated prefix once >= 6 words and a clause
+        // boundary (or >= 8 words) have been translated, leaving only the new tail clause.
+        let translated_src = "we need to ship this feature today,";
+        let current_src = "we need to ship this feature today, because customers are waiting";
+        let split = maybe_split_clause_window(current_src, "", translated_src);
+        assert_eq!(
+            split,
+            Some((
+                "we need to ship this feature today,".to_string(),
+                "because customers are waiting"
+            ))
+        );
     }
 }

@@ -1,4 +1,4 @@
-# OpenCaption Native Workspace
+# Open Caption Native Workspace
 
 The `native/` directory contains the Rust and Slint desktop application. It is organized as a Cargo workspace with separate crates for caption processing, audio capture, speech recognition, translation, local history, and the desktop UI.
 
@@ -32,3 +32,13 @@ cargo build --manifest-path native/Cargo.toml --release -p mn-app --features mn-
 ```
 
 Model weights are managed separately from the source tree and downloaded through the app's model manager.
+
+## Release packages
+
+Push a tag matching v* to build and publish release assets for macOS Apple silicon, macOS Intel, Windows x64, and Linux x64. GitHub Actions creates:
+
+- macOS ZIP files containing an .app bundle.
+- A Windows ZIP with the executable and ONNX Runtime DLLs.
+- A Linux tar.gz with the executable and ONNX Runtime shared libraries.
+
+The macOS release targets version 13.4 or newer. The Linux release targets x86_64 GNU/Linux and requires the host desktop's audio and windowing libraries. macOS release bundles are unsigned and may need the user's first-open approval.

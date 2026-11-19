@@ -3,6 +3,7 @@ name = "mn-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Local real-time captions and translation for desktop."
 build = "build.rs"
 
 [[bin]]
@@ -10,7 +11,7 @@ name = "meeting-note-native"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["ct2-translate"]
 ct2-translate = ["mn-inference/ct2-translate"]
 
 [dependencies]
@@ -26,12 +27,21 @@ tracing-subscriber.workspace = true
 parking_lot.workspace = true
 crossbeam-channel.workspace = true
 directories.workspace = true
-slint = { workspace = true, features = ["unstable-winit-030", "raw-window-handle-06"] }
+slint = { workspace = true, features = ["unstable-winit-030", "raw-window-handle-06", "renderer-skia"] }
+webbrowser = "1.0"
+rfd = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSWindow", "NSEvent", "objc2-core-foundation"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSView", "NSWindow", "NSEvent", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSString", "NSUserDefaults"] }
 raw-window-handle = "0.6"
 
 [build-dependencies]
 slint-build.workspace = true
+
+[package.metadata.bundle]
+name = "Open Caption"
+identifier = "com.binarydev.meeting-note"
+icon = ["assets/app-icon.icns", "assets/app-icon.png"]

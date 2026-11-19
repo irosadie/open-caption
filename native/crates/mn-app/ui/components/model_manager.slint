@@ -9,21 +9,30 @@ export component ModelManagerModal inherits Rectangle {
     in property <[ModelEntryItem]> translation-models: [];
     in property <[ModelEntryItem]> speaker-models: [];
     in property <string> status-message: "";
+    in-out property <string> draft-speech-model-id: "";
+    in-out property <string> draft-translation-model-id: "";
+    in-out property <string> draft-speaker-model-id: "";
+    in-out property <bool> applying-models: false;
+    private property <bool> has-draft-model-selection:
+        root.draft-speech-model-id != "" || root.draft-translation-model-id != "" || root.draft-speaker-model-id != "";
 
     in-out property <string> custom-repo: "";
     in-out property <string> custom-filename: "";
+    in-out property <bool> custom-form-open: false;
 
     callback close();
-    callback select-model(string, string);
+    callback apply-models(string, string, string);
     callback download-model(string, string);
     callback add-custom-model(string, string, string);
 
     if root.open: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: #0f172a66;
+        background: Theme.backdrop;
+        backdrop-blur: Theme.backdrop-blur;
 
         TouchArea {
+            mouse-cursor: MouseCursor.pointer;
             clicked => { root.close(); }
         }
 
@@ -35,16 +44,16 @@ export component ModelManagerModal inherits Rectangle {
             y: (parent.height - self.height) / 2;
             background: Theme.surface;
             border-radius: 16px;
-            drop-shadow-blur: 32px;
-            drop-shadow-offset-y: 12px;
-            drop-shadow-color: #0f172a30;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 16px;
+            drop-shadow-color: Theme.shadow-strong;
 
             Rectangle {
                 width: parent.width;
                 height: parent.height;
                 background: Theme.surface;
                 border-width: 1px;
-                border-color: #e2e8f0;
+                border-color: Theme.modal-border;
                 border-radius: 16px;
                 clip: true;
 
@@ -85,13 +94,13 @@ export component ModelManagerModal inherits Rectangle {
                                 spacing: 3px;
                                 alignment: center;
                                 Text {
-                                    text: Localization.text("Local Model Manager (Whisper GGML / ONNX / Translation)");
+                                    text: Localization.text("Local Model Manager");
                                     color: Theme.text-primary;
                                     font-size: 15px;
                                     font-weight: 700;
                                 }
                                 Text {
-                                    text: Localization.text("Download a recommended model or add a Hugging Face repository to use it directly.");
+                                    text: Localization.text("Choose models for transcription, translation, and speaker identification.");
                                     color: Theme.text-muted;
                                     font-size: 12px;
                                 }
@@ -104,7 +113,7 @@ export component ModelManagerModal inherits Rectangle {
                                 width: 32px;
                                 height: 32px;
                                 border-radius: 8px;
-                                background: ta-close.has-hover ? #f1f5f9 : #ffffff00;
+                                background: ta-close.has-hover ? Theme.surface-hover : #ffffff00;
                                 animate background { duration: 100ms; }
                                 ta-close := TouchArea {
                                     mouse-cursor: pointer;
@@ -124,7 +133,7 @@ export component ModelManagerModal inherits Rectangle {
 
                     Rectangle {
                         height: 1px;
-                        background: #eef2f6;
+                        background: Theme.divider;
                     }
 
                     // Body: segmented tabs + status + model list
@@ -144,35 +153,38 @@ export component ModelManagerModal inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 40px;
                                 border-radius: 10px;
-                                background: #f1f5f9;
+                                background: Theme.surface-hover;
                                 border-width: 1px;
-                                border-color: #e2e8f0;
+                                border-color: Theme.card-border;
 
                                 HorizontalLayout {
                                     padding: 3px;
                                     spacing: 3px;
 
                                     for tab in [
-                                        { idx: 0, label: Localization.text("Speech (Whisper)") },
+                                        { idx: 0, label: Localization.text("Transcription") },
                                         { idx: 1, label: Localization.text("Translation") },
-                                        { idx: 2, label: Localization.text("Speaker Model (ONNX)") },
+                                        { idx: 2, label: Localization.text("Speakers") },
                                     ]: Rectangle {
                                         horizontal-stretch: 1;
                                         height: 32px;
                                         border-radius: 7px;
                                         border-width: root.active-tab == tab.idx ? 1px : 0px;
-                                        border-color: #e2e8f0;
+                                        border-color: Theme.card-border;
                                         background: root.active-tab == tab.idx
-                                            ? #ffffff
-                                            : (ta-tab.has-hover ? #e2e8f070 : #ffffff00);
+                                            ? Theme.surface
+                                            : (ta-tab.has-hover ? Theme.surface-active : #ffffff00);
                                         drop-shadow-blur: root.active-tab == tab.idx ? 4px : 0px;
                                         drop-shadow-offset-y: root.active-tab == tab.idx ? 1px : 0px;
-                                        drop-shadow-color: #0f172a14;
+                                        drop-shadow-color: Theme.shadow-subtle;
                                         animate background { duration: 100ms; }
 
                                         ta-tab := TouchArea {
                                             mouse-cursor: pointer;
-                                            clicked => { root.active-tab = tab.idx; }
+                                            clicked => {
+                                                root.active-tab = tab.idx;
+                                                root.custom-form-open = false;
+                                            }
                                         }
 
                                         HorizontalLayout {
@@ -193,14 +205,14 @@ export component ModelManagerModal inherits Rectangle {
                                                         : (tab.idx == 1
                                                             ? @image-url("../icons/translate.svg")
                                                             : @image-url("../icons/user-round.svg"));
-                                                    colorize: root.active-tab == tab.idx ? Theme.accent : #64748b;
+                                                    colorize: root.active-tab == tab.idx ? Theme.accent : Theme.icon-muted;
                                                 }
                                             }
 
                                             Text {
                                                 text: tab.label;
                                                 height: 32px;
-                                                color: root.active-tab == tab.idx ? Theme.text-primary : #475569;
+                                                color: root.active-tab == tab.idx ? Theme.text-primary : Theme.text-secondary;
                                                 font-size: 12.5px;
                                                 font-weight: root.active-tab == tab.idx ? 700 : 600;
                                                 vertical-alignment: center;
@@ -217,9 +229,9 @@ export component ModelManagerModal inherits Rectangle {
                             Rectangle {
                                 horizontal-stretch: 1;
                                 border-radius: 8px;
-                                background: #eff6ff;
+                                background: Theme.accent-soft;
                                 border-width: 1px;
-                                border-color: #bfdbfe;
+                                border-color: Theme.accent-border;
 
                                 HorizontalLayout {
                                     padding-left: 12px;
@@ -229,7 +241,7 @@ export component ModelManagerModal inherits Rectangle {
 
                                     Text {
                                         text: root.status-message;
-                                        color: #1d4ed8;
+                                        color: Theme.accent-text;
                                         font-size: 12px;
                                         font-weight: 500;
                                         wrap: word-wrap;
@@ -251,9 +263,13 @@ export component ModelManagerModal inherits Rectangle {
                                     y: 0px;
                                     width: parent.width - 12px;
                                     height: 76px;
-                                    background: item.active ? #f0f6ff : #ffffff;
-                                    border-width: item.active ? 1.5px : 1px;
-                                    border-color: item.active ? Theme.accent : #e2e8f0;
+                                    property <bool> is-draft-selection:
+                                        (item.kind == "speech" && root.draft-speech-model-id == item.id)
+                                        || (item.kind == "translation" && root.draft-translation-model-id == item.id)
+                                        || (item.kind == "speaker" && root.draft-speaker-model-id == item.id);
+                                    background: item.active || is-draft-selection ? Theme.accent-soft : Theme.surface;
+                                    border-width: item.active || is-draft-selection ? 1.5px : 1px;
+                                    border-color: item.active || is-draft-selection ? Theme.accent : Theme.card-border;
                                     border-radius: 12px;
 
                                     HorizontalLayout {
@@ -283,14 +299,14 @@ export component ModelManagerModal inherits Rectangle {
                                                 if item.badge != "": Rectangle {
                                                     height: 20px;
                                                     border-radius: 5px;
-                                                    background: item.active ? #dbeafe : #f1f5f9;
+                                                    background: item.active ? Theme.accent-soft-hover : Theme.surface-hover;
                                                     HorizontalLayout {
                                                         padding-left: 7px;
                                                         padding-right: 7px;
                                                         alignment: center;
                                                         Text {
                                                             text: item.badge;
-                                                            color: item.active ? #1d4ed8 : #475569;
+                                                            color: item.active ? Theme.accent-text : Theme.text-secondary;
                                                             font-size: 10.5px;
                                                             font-weight: 600;
                                                             vertical-alignment: center;
@@ -302,15 +318,15 @@ export component ModelManagerModal inherits Rectangle {
                                                     height: 20px;
                                                     border-radius: 5px;
                                                     border-width: 1px;
-                                                    border-color: item.active ? #bfdbfe : #e2e8f0;
-                                                    background: #ffffff;
+                                                    border-color: item.active ? Theme.accent-border : Theme.card-border;
+                                                    background: Theme.surface;
                                                     HorizontalLayout {
                                                         padding-left: 7px;
                                                         padding-right: 7px;
                                                         alignment: center;
                                                         Text {
                                                             text: item.size-label;
-                                                            color: #64748b;
+                                                            color: Theme.text-muted;
                                                             font-size: 10.5px;
                                                             font-weight: 600;
                                                             vertical-alignment: center;
@@ -321,7 +337,7 @@ export component ModelManagerModal inherits Rectangle {
 
                                             Text {
                                                 text: item.description;
-                                                color: #64748b;
+                                                color: Theme.text-muted;
                                                 font-size: 12px;
                                                 overflow: elide;
                                             }
@@ -339,9 +355,9 @@ export component ModelManagerModal inherits Rectangle {
                                                 y: (parent.height - self.height) / 2;
                                                 height: 30px;
                                                 border-radius: 15px;
-                                                background: #dcfce7;
+                                                background: Theme.success-soft;
                                                 border-width: 1px;
-                                                border-color: #bbf7d0;
+                                                border-color: Theme.success-border;
 
                                                 active-pill-layout := HorizontalLayout {
                                                     padding-left: 11px;
@@ -359,14 +375,14 @@ export component ModelManagerModal inherits Rectangle {
                                                             width: 13px;
                                                             height: 13px;
                                                             source: @image-url("../icons/check.svg");
-                                                            colorize: #15803d;
+                                                            colorize: Theme.success;
                                                         }
                                                     }
 
                                                     Text {
                                                         text: Localization.text("Active");
                                                         height: 30px;
-                                                        color: #15803d;
+                                                        color: Theme.success;
                                                         font-size: 12px;
                                                         font-weight: 700;
                                                         vertical-alignment: center;
@@ -374,18 +390,25 @@ export component ModelManagerModal inherits Rectangle {
                                                 }
                                             }
 
-                                            if !item.active && (item.downloaded || item.builtin): Rectangle {
+                                            if !item.active && is-draft-selection: Rectangle {
                                                 x: parent.width - self.width;
                                                 y: (parent.height - self.height) / 2;
                                                 width: 104px;
                                                 height: 34px;
                                                 border-radius: 8px;
-                                                background: ta-use.has-hover ? #1d4ed8 : Theme.accent;
+                                                border-width: 1px;
+                                                border-color: Theme.accent-border;
+                                                background: ta-selected.has-hover ? Theme.accent-soft-hover : Theme.accent-soft;
                                                 animate background { duration: 100ms; }
 
-                                                ta-use := TouchArea {
+                                                ta-selected := TouchArea {
                                                     mouse-cursor: pointer;
-                                                    clicked => { root.select-model(item.kind, item.id); }
+                                                    enabled: !root.applying-models;
+                                                    clicked => {
+                                                        if item.kind == "speech" { root.draft-speech-model-id = ""; }
+                                                        else if item.kind == "translation" { root.draft-translation-model-id = ""; }
+                                                        else { root.draft-speaker-model-id = ""; }
+                                                    }
                                                 }
 
                                                 HorizontalLayout {
@@ -402,14 +425,65 @@ export component ModelManagerModal inherits Rectangle {
                                                             width: 13px;
                                                             height: 13px;
                                                             source: @image-url("../icons/check.svg");
-                                                            colorize: #ffffff;
+                                                            colorize: Theme.accent;
                                                         }
                                                     }
 
                                                     Text {
-                                                        text: Localization.text("Use");
+                                                        text: Localization.text("Selected");
                                                         height: 34px;
-                                                        color: #ffffff;
+                                                        color: Theme.accent-text;
+                                                        font-size: 12px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+
+                                            if !item.active && !is-draft-selection && (item.downloaded || item.builtin): Rectangle {
+                                                x: parent.width - self.width;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 104px;
+                                                height: 34px;
+                                                border-radius: 8px;
+                                                background: ta-select.has-hover ? Theme.accent-hover : Theme.accent;
+                                                opacity: root.applying-models ? 0.55 : 1.0;
+                                                animate background { duration: 100ms; }
+
+                                                ta-select := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    enabled: !root.applying-models;
+                                                    clicked => {
+                                                        if !root.applying-models {
+                                                            if item.kind == "speech" { root.draft-speech-model-id = item.id; }
+                                                            else if item.kind == "translation" { root.draft-translation-model-id = item.id; }
+                                                            else { root.draft-speaker-model-id = item.id; }
+                                                        }
+                                                    }
+                                                }
+
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: center;
+
+                                                    Rectangle {
+                                                        width: 13px;
+                                                        height: 34px;
+                                                        background: #ffffff00;
+                                                        Image {
+                                                            x: 0px;
+                                                            y: (parent.height - self.height) / 2;
+                                                            width: 13px;
+                                                            height: 13px;
+                                                            source: @image-url("../icons/check.svg");
+                                                            colorize: Theme.on-accent;
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        text: Localization.text("Select");
+                                                        height: 34px;
+                                                        color: Theme.on-accent;
                                                         font-size: 12.5px;
                                                         font-weight: 600;
                                                         vertical-alignment: center;
@@ -424,12 +498,13 @@ export component ModelManagerModal inherits Rectangle {
                                                 height: 34px;
                                                 border-radius: 8px;
                                                 border-width: 1px;
-                                                border-color: #cbd5e1;
-                                                background: ta-dl.has-hover ? #f1f5f9 : #ffffff;
+                                                border-color: Theme.border-strong;
+                                                background: ta-dl.has-hover ? Theme.surface-hover : Theme.surface;
                                                 animate background { duration: 100ms; }
 
-                                                ta-dl := TouchArea {
+                                                    ta-dl := TouchArea {
                                                     mouse-cursor: pointer;
+                                                    enabled: !root.applying-models;
                                                     clicked => { root.download-model(item.kind, item.id); }
                                                 }
 
@@ -447,14 +522,14 @@ export component ModelManagerModal inherits Rectangle {
                                                             width: 13px;
                                                             height: 13px;
                                                             source: @image-url("../icons/file-earmark-arrow-down.svg");
-                                                            colorize: #334155;
+                                                            colorize: Theme.icon-muted;
                                                         }
                                                     }
 
                                                     Text {
                                                         text: Localization.text("Download");
                                                         height: 34px;
-                                                        color: #1e293b;
+                                                        color: Theme.text-primary;
                                                         font-size: 12px;
                                                         font-weight: 600;
                                                         vertical-alignment: center;
@@ -466,212 +541,308 @@ export component ModelManagerModal inherits Rectangle {
                                 }
                             }
                         }
+
+                        // Keep custom model entry in the content flow, close to the category it affects.
+                        if !root.custom-form-open: Rectangle {
+                            height: 40px;
+                            border-radius: 9px;
+                            border-width: 1px;
+                            border-color: Theme.card-border;
+                            background: ta-open-custom.has-hover ? Theme.surface-hover : Theme.surface;
+                            animate background { duration: 100ms; }
+
+                            ta-open-custom := TouchArea {
+                                mouse-cursor: pointer;
+                                enabled: !root.applying-models;
+                                clicked => { root.custom-form-open = true; }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                spacing: 8px;
+
+                                Image {
+                                    width: 14px;
+                                    height: 14px;
+                                    source: @image-url("../icons/plus.svg");
+                                    colorize: Theme.accent;
+                                }
+
+                                Text {
+                                    text: Localization.text("Add a custom model");
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if root.custom-form-open: Rectangle {
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Theme.accent-border;
+                            background: Theme.surface-alt;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: Localization.text("Add a custom model for this category");
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Rectangle {
+                                        width: 24px;
+                                        height: 24px;
+                                        border-radius: 6px;
+                                        background: ta-close-custom.has-hover ? Theme.surface-hover : #ffffff00;
+                                        animate background { duration: 100ms; }
+
+                                        ta-close-custom := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.custom-form-open = false; }
+                                        }
+
+                                        Image {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 12px;
+                                            height: 12px;
+                                            source: @image-url("../icons/x-lg.svg");
+                                            colorize: Theme.icon-muted;
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    height: 36px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 2;
+                                        height: 36px;
+                                        border-radius: 8px;
+                                        border-width: repo-input.has-focus ? 1.5px : 1px;
+                                        border-color: repo-input.has-focus ? Theme.accent : Theme.border-strong;
+                                        background: Theme.bg;
+                                        animate border-color { duration: 100ms; }
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                clip: true;
+                                                background: #ffffff00;
+
+                                                if root.custom-repo == "": Text {
+                                                    x: 0;
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    text: Localization.text("Hugging Face repository (e.g. owner/model)");
+                                                    color: Theme.icon-subtle;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+
+                                                repo-input := TextInput {
+                                                    x: 0;
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    text <=> root.custom-repo;
+                                                    color: Theme.text-primary;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                    single-line: true;
+                                                    selection-background-color: Theme.accent-border;
+                                                    selection-foreground-color: Theme.text-primary;
+                                                    key-pressed(event) => {
+                                                        if event.text == Key.Escape {
+                                                            root.custom-form-open = false;
+                                                            return accept;
+                                                        }
+                                                        return reject;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: 36px;
+                                        border-radius: 8px;
+                                        border-width: file-input.has-focus ? 1.5px : 1px;
+                                        border-color: file-input.has-focus ? Theme.accent : Theme.border-strong;
+                                        background: Theme.bg;
+                                        animate border-color { duration: 100ms; }
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                clip: true;
+                                                background: #ffffff00;
+
+                                                if root.custom-filename == "": Text {
+                                                    x: 0;
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    text: Localization.text("Model file (optional for a direct file URL)");
+                                                    color: Theme.icon-subtle;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+
+                                                file-input := TextInput {
+                                                    x: 0;
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    text <=> root.custom-filename;
+                                                    color: Theme.text-primary;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                    single-line: true;
+                                                    selection-background-color: Theme.accent-border;
+                                                    selection-foreground-color: Theme.text-primary;
+                                                    key-pressed(event) => {
+                                                        if event.text == Key.Escape {
+                                                            root.custom-form-open = false;
+                                                            return accept;
+                                                        }
+                                                        return reject;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 36px;
+                                        border-radius: 8px;
+                                        background: (root.custom-repo != "" && ta-add.has-hover) ? Theme.accent-hover : Theme.accent;
+                                        opacity: root.custom-repo == "" || root.applying-models ? 0.5 : 1.0;
+                                        animate background { duration: 100ms; }
+
+                                        ta-add := TouchArea {
+                                            enabled: root.custom-repo != "" && !root.applying-models;
+                                            mouse-cursor: root.custom-repo != "" && !root.applying-models ? pointer : default;
+                                            clicked => {
+                                                root.add-custom-model(
+                                                    root.active-tab == 0 ? "speech" : (root.active-tab == 1 ? "translation" : "speaker"),
+                                                    root.custom-repo,
+                                                    root.custom-filename
+                                                );
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            spacing: 6px;
+                                            alignment: center;
+
+                                            Image {
+                                                width: 13px;
+                                                height: 13px;
+                                                source: @image-url("../icons/file-earmark-arrow-down.svg");
+                                                colorize: Theme.on-accent;
+                                            }
+
+                                            Text {
+                                                text: Localization.text("Add & Download");
+                                                height: 36px;
+                                                color: Theme.on-accent;
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     Rectangle {
                         height: 1px;
-                        background: #eef2f6;
+                        background: Theme.divider;
                     }
 
-                    // Footer band: Custom Hugging Face model
+                    // Keep the primary action in a compact, stable footer.
                     Rectangle {
-                        background: #f8fafc;
+                        background: Theme.surface-alt;
 
-                        VerticalLayout {
+                        HorizontalLayout {
                             padding-left: 22px;
                             padding-right: 22px;
-                            padding-top: 14px;
-                            padding-bottom: 16px;
-                            spacing: 10px;
+                            padding-top: 12px;
+                            padding-bottom: 12px;
+                            alignment: end;
 
-                            HorizontalLayout {
-                                spacing: 6px;
-                                alignment: start;
+                            Rectangle {
+                                width: 124px;
+                                height: 36px;
+                                border-radius: 8px;
+                                background: ta-apply.has-hover ? Theme.accent-hover : Theme.accent;
+                                opacity: root.has-draft-model-selection || root.applying-models ? 1.0 : 0.45;
+                                animate background { duration: 100ms; }
 
-                                Rectangle {
-                                    width: 14px;
-                                    height: 18px;
-                                    background: #ffffff00;
-                                    Image {
-                                        x: 0px;
-                                        y: (parent.height - self.height) / 2;
-                                        width: 14px;
-                                        height: 14px;
-                                        source: @image-url("../icons/plus.svg");
-                                        colorize: Theme.accent;
-                                    }
-                                }
-
-                                Text {
-                                    text: Localization.text("Add a Custom Hugging Face Model (for active tab)");
-                                    height: 18px;
-                                    color: Theme.text-primary;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: 8px;
-                                height: 38px;
-
-                                Rectangle {
-                                    horizontal-stretch: 2;
-                                    height: 38px;
-                                    border-radius: 8px;
-                                    border-width: repo-input.has-focus ? 1.5px : 1px;
-                                    border-color: repo-input.has-focus ? Theme.accent : #cbd5e1;
-                                    background: #ffffff;
-                                    drop-shadow-blur: repo-input.has-focus ? 6px : 0px;
-                                    drop-shadow-color: #2868e822;
-                                    animate border-color { duration: 100ms; }
-
-                                    HorizontalLayout {
-                                        padding-left: 11px;
-                                        padding-right: 11px;
-
-                                        Rectangle {
-                                            horizontal-stretch: 1;
-                                            clip: true;
-                                            background: #ffffff00;
-
-                                            if root.custom-repo == "": Text {
-                                                x: 0;
-                                                width: parent.width;
-                                                height: parent.height;
-                                                text: Localization.text("Hugging Face repository (e.g. ggerganov/whisper.cpp or file URL)");
-                                                color: #94a3b8;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-
-                                            repo-input := TextInput {
-                                                x: 0;
-                                                width: parent.width;
-                                                height: parent.height;
-                                                text <=> root.custom-repo;
-                                                color: Theme.text-primary;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                                single-line: true;
-                                                selection-background-color: #bfdbfe;
-                                                selection-foreground-color: #0f172a;
-                                                key-pressed(event) => {
-                                                    if event.text == Key.Escape {
-                                                        root.close();
-                                                        return accept;
-                                                    }
-                                                    return reject;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    height: 38px;
-                                    border-radius: 8px;
-                                    border-width: file-input.has-focus ? 1.5px : 1px;
-                                    border-color: file-input.has-focus ? Theme.accent : #cbd5e1;
-                                    background: #ffffff;
-                                    drop-shadow-blur: file-input.has-focus ? 6px : 0px;
-                                    drop-shadow-color: #2868e822;
-                                    animate border-color { duration: 100ms; }
-
-                                    HorizontalLayout {
-                                        padding-left: 11px;
-                                        padding-right: 11px;
-
-                                        Rectangle {
-                                            horizontal-stretch: 1;
-                                            clip: true;
-                                            background: #ffffff00;
-
-                                            if root.custom-filename == "": Text {
-                                                x: 0;
-                                                width: parent.width;
-                                                height: parent.height;
-                                                text: Localization.text("File name (e.g. ggml-medium-q5_0.bin)");
-                                                color: #94a3b8;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-
-                                            file-input := TextInput {
-                                                x: 0;
-                                                width: parent.width;
-                                                height: parent.height;
-                                                text <=> root.custom-filename;
-                                                color: Theme.text-primary;
-                                                font-size: 12px;
-                                                vertical-alignment: center;
-                                                single-line: true;
-                                                selection-background-color: #bfdbfe;
-                                                selection-foreground-color: #0f172a;
-                                                key-pressed(event) => {
-                                                    if event.text == Key.Escape {
-                                                        root.close();
-                                                        return accept;
-                                                    }
-                                                    return reject;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    height: 38px;
-                                    border-radius: 8px;
-                                    background: root.custom-repo == ""
-                                        ? #93c5fd
-                                        : (ta-add.has-hover ? #1d4ed8 : Theme.accent);
-                                    animate background { duration: 100ms; }
-
-                                    ta-add := TouchArea {
-                                        enabled: root.custom-repo != "";
-                                        mouse-cursor: root.custom-repo != "" ? pointer : default;
-                                        clicked => {
-                                            root.add-custom-model(
-                                                root.active-tab == 0 ? "speech" : (root.active-tab == 1 ? "translation" : "speaker"),
-                                                root.custom-repo,
-                                                root.custom-filename
+                                ta-apply := TouchArea {
+                                    enabled: root.has-draft-model-selection && !root.applying-models;
+                                    mouse-cursor: root.has-draft-model-selection && !root.applying-models ? pointer : default;
+                                    clicked => {
+                                        if root.has-draft-model-selection && !root.applying-models {
+                                            root.applying-models = true;
+                                            root.apply-models(
+                                                root.draft-speech-model-id,
+                                                root.draft-translation-model-id,
+                                                root.draft-speaker-model-id
                                             );
                                         }
                                     }
+                                }
 
-                                    HorizontalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 14px;
-                                        spacing: 6px;
-                                        alignment: center;
+                                HorizontalLayout {
+                                    spacing: 7px;
+                                    alignment: center;
 
-                                        Rectangle {
-                                            width: 13px;
-                                            height: 38px;
-                                            background: #ffffff00;
-                                            Image {
-                                                x: 0px;
-                                                y: (parent.height - self.height) / 2;
-                                                width: 13px;
-                                                height: 13px;
-                                                source: @image-url("../icons/file-earmark-arrow-down.svg");
-                                                colorize: #ffffff;
-                                            }
+                                    Image {
+                                        width: 13px;
+                                        height: 13px;
+                                        source: root.applying-models
+                                            ? @image-url("../icons/refresh.svg")
+                                            : @image-url("../icons/check.svg");
+                                        colorize: Theme.on-accent;
+                                        transform-rotation: root.applying-models ? 360deg : 0deg;
+                                        animate transform-rotation {
+                                            duration: 900ms;
+                                            iteration-count: -1;
+                                            angle-interpolation: linear;
+                                            enabled: root.applying-models;
                                         }
+                                    }
 
-                                        Text {
-                                            text: Localization.text("Add & Download");
-                                            height: 38px;
-                                            color: #ffffff;
-                                            font-size: 12.5px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
+                                    Text {
+                                        text: Localization.text(root.applying-models ? "Applying…" : "Apply");
+                                        height: 36px;
+                                        color: Theme.on-accent;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
                                     }
                                 }
                             }

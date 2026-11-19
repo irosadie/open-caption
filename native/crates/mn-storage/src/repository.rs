@@ -48,6 +48,20 @@ impl SqliteHistoryRepository {
     pub fn shared_connection(&self) -> Arc<Mutex<Connection>> {
         Arc::clone(&self.write_conn)
     }
+
+    pub fn list_session_speakers(&self, session_id: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.read_conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT speaker_id, COALESCE(MAX(NULLIF(speaker_label, '')), speaker_id)
+             FROM transcript_segments
+             WHERE session_id = ?1 AND speaker_id IS NOT NULL
+             GROUP BY speaker_id
+             ORDER BY MIN(start_ms), speaker_id",
+        )?;
+        let rows = stmt.query_map([session_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("Failed to list speakers in session")
+    }
 }
 
 impl HistoryRepositoryPort for SqliteHistoryRepository {

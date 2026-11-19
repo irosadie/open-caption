@@ -19,14 +19,15 @@ export component SelectBox inherits Rectangle {
             : "");
 
     height: 40px;
-    background: popup.is-open ? #eff6ff : (ta-trigger.has-hover ? #f8fafc : #ffffff);
+    background: popup.is-open ? Theme.accent-soft : (ta-trigger.has-hover ? Theme.surface-hover : Theme.surface);
     border-width: 1px;
-    border-color: popup.is-open ? #93c5fd : Theme.card-border;
+    border-color: popup.is-open ? Theme.accent-border : Theme.card-border;
     border-radius: 8px;
     animate background { duration: 100ms; }
     animate border-color { duration: 100ms; }
 
     ta-trigger := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         pointer-event(ev) => {
             if ev.kind == PointerEventKind.down {
                 root.was-open-on-press = popup.is-open;
@@ -68,7 +69,7 @@ export component SelectBox inherits Rectangle {
                 source: popup.is-open
                     ? @image-url("../icons/chevron-up.svg")
                     : @image-url("../icons/chevron-down.svg");
-                colorize: popup.is-open ? #2563eb : Theme.text-muted;
+                colorize: popup.is-open ? Theme.accent : Theme.text-muted;
             }
         }
     }
@@ -86,13 +87,14 @@ export component SelectBox inherits Rectangle {
         Rectangle {
             width: parent.width;
             height: parent.height;
-            background: #ffffff;
+            background: Theme.popover-bg;
+            backdrop-blur: Theme.popover-blur;
             border-width: 1px;
-            border-color: Theme.card-border;
+            border-color: Theme.modal-border;
             border-radius: 12px;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: #0f172a22;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow-strong;
 
             VerticalLayout {
                 padding: 8px;
@@ -125,10 +127,11 @@ export component SelectBox inherits Rectangle {
                             height: 36px;
                             border-radius: 8px;
                             background: idx == root.selected-index
-                                ? #eff6ff
-                                : (ta-opt.has-hover ? #f1f5f9 : #ffffff00);
+                                ? Theme.accent-soft
+                                : (ta-opt.has-hover ? Theme.surface-hover : #ffffff00);
 
                             ta-opt := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
                                 clicked => {
                                     root.selected-index = idx;
                                     popup.close();
@@ -146,7 +149,7 @@ export component SelectBox inherits Rectangle {
                                         ? root.off-label
                                         : opt;
                                     color: idx == root.selected-index
-                                        ? #1d4ed8
+                                        ? Theme.accent-text
                                         : (idx == root.off-index ? Theme.text-muted : Theme.text-primary);
                                     font-size: 13px;
                                     font-weight: idx == root.selected-index ? 600 : 400;
@@ -164,7 +167,7 @@ export component SelectBox inherits Rectangle {
                                         width: 14px;
                                         height: 14px;
                                         source: @image-url("../icons/check.svg");
-                                        colorize: #2563eb;
+                                        colorize: Theme.accent;
                                     }
                                 }
                             }

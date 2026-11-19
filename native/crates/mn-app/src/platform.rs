@@ -3,7 +3,12 @@ use std::path::PathBuf;
 use anyhow::Result;
 use directories::UserDirs;
 use mn_core::domain::AudioDeviceDescriptor;
-use slint::{LogicalSize, PhysicalPosition, winit_030::WinitWindowAccessor};
+use slint::{
+    LogicalSize, PhysicalPosition,
+    winit_030::{WinitWindowAccessor, winit::window::Theme as WinitTheme},
+};
+
+use crate::ui_theme::UiThemeMode;
 
 pub const LANGUAGE_CODES: &[&str] = &[
     "en", "id", "ja", "zh-CN", "es", "fr", "de", "ko", "ar", "auto",
@@ -303,6 +308,30 @@ pub fn end_caption_overlay_resize() {
     OVERLAY_RESIZE_DRAG.with(|cell| cell.set(None));
 }
 
+#[cfg(target_os = "macos")]
+pub fn apply_app_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    const ICON_BYTES: &[u8] = include_bytes!("../assets/app-icon-macos.png");
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(ICON_BYTES);
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    unsafe {
+        app.setApplicationIconImage(Some(&image));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn apply_app_icon() {}
+
 #[cfg(not(target_os = "macos"))]
 pub fn begin_caption_overlay_resize(_window: &slint::Window) {}
 
@@ -312,12 +341,75 @@ pub fn update_caption_overlay_resize(_window: &slint::Window, _edge: &str) {}
 #[cfg(not(target_os = "macos"))]
 pub fn end_caption_overlay_resize() {}
 
+pub fn winit_theme_for_mode(mode: UiThemeMode) -> Option<WinitTheme> {
+    match mode {
+        UiThemeMode::System => None,
+        UiThemeMode::Light => Some(WinitTheme::Light),
+        UiThemeMode::Dark => Some(WinitTheme::Dark),
+    }
+}
+
+pub fn apply_winit_window_theme(
+    native: &slint::winit_030::winit::window::Window,
+    mode: UiThemeMode,
+) {
+    native.set_theme(winit_theme_for_mode(mode));
+}
+
+pub fn apply_native_window_theme(window: &slint::Window, mode: UiThemeMode) {
+    window.with_winit_window(|native| {
+        apply_winit_window_theme(native, mode);
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub fn query_os_dark_mode() -> Option<bool> {
+    use objc2_foundation::{NSUserDefaults, ns_string};
+
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let style = defaults.stringForKey(ns_string!("AppleInterfaceStyle"));
+    Some(
+        style
+            .map(|value| value.to_string().eq_ignore_ascii_case("dark"))
+            .unwrap_or(false),
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn query_os_dark_mode() -> Option<bool> {
+    None
+}
+
+pub fn query_window_system_is_dark(window: &slint::Window) -> Option<bool> {
+    window
+        .with_winit_window(|native| native.theme().map(|theme| theme == WinitTheme::Dark))
+        .flatten()
+        .or_else(query_os_dark_mode)
+}
+
 #[cfg(test)]
 mod tests {
+    use slint::winit_030::winit::window::Theme as WinitTheme;
+
+    use crate::ui_theme::UiThemeMode;
+
     use super::{
         OVERLAY_MAX_HEIGHT, OVERLAY_MAX_WIDTH, OVERLAY_MIN_HEIGHT, OVERLAY_MIN_WIDTH,
-        compute_resized_cocoa_rect,
+        compute_resized_cocoa_rect, query_os_dark_mode, winit_theme_for_mode,
     };
+
+    #[test]
+    fn winit_theme_mapping_matches_ui_theme_mode() {
+        assert_eq!(winit_theme_for_mode(UiThemeMode::System), None);
+        assert_eq!(winit_theme_for_mode(UiThemeMode::Light), Some(WinitTheme::Light));
+        assert_eq!(winit_theme_for_mode(UiThemeMode::Dark), Some(WinitTheme::Dark));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_os_dark_mode_query_returns_concrete_value() {
+        assert!(query_os_dark_mode().is_some());
+    }
 
     #[test]
     fn resize_bottom_right_keeps_top_left_anchored() {
@@ -346,5 +438,18 @@ mod tests {
         let (_, _, min_w, min_h) = compute_resized_cocoa_rect(100.0, 200.0, 680.0, 192.0, -2000.0, 2000.0, "bottom-right");
         assert_eq!(min_w, OVERLAY_MIN_WIDTH);
         assert_eq!(min_h, OVERLAY_MIN_HEIGHT);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn embedded_macos_icon_decodes_as_nsimage() {
+        use objc2::AnyThread;
+        use objc2_app_kit::NSImage;
+        use objc2_foundation::NSData;
+
+        const ICON_BYTES: &[u8] = include_bytes!("../assets/app-icon-macos.png");
+        let data = NSData::with_bytes(ICON_BYTES);
+        let image = NSImage::initWithData(NSImage::alloc(), &data);
+        assert!(image.is_some(), "embedded app-icon-macos.png should decode as NSImage");
     }
 }

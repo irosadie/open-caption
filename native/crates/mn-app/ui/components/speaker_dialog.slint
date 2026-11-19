@@ -16,9 +16,11 @@ export component SpeakerDialog inherits Rectangle {
     if root.open: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: #0f172a66;
+        background: Theme.backdrop;
+        backdrop-blur: Theme.backdrop-blur;
 
         TouchArea {
+            mouse-cursor: MouseCursor.pointer;
             clicked => { root.close(); }
         }
 
@@ -29,11 +31,11 @@ export component SpeakerDialog inherits Rectangle {
             y: (parent.height - self.height) / 2;
             background: Theme.surface;
             border-width: 1px;
-            border-color: #e2e8f0;
+            border-color: Theme.modal-border;
             border-radius: 16px;
-            drop-shadow-blur: 32px;
-            drop-shadow-offset-y: 12px;
-            drop-shadow-color: #0f172a30;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 16px;
+            drop-shadow-color: Theme.shadow-strong;
 
             // Block clicks inside card from dismissing backdrop
             TouchArea {}
@@ -84,7 +86,7 @@ export component SpeakerDialog inherits Rectangle {
                             width: 30px;
                             height: 30px;
                             border-radius: 8px;
-                            background: ta-close.has-hover ? #f1f5f9 : #ffffff00;
+                            background: ta-close.has-hover ? Theme.surface-hover : #ffffff00;
                             animate background { duration: 100ms; }
                             ta-close := TouchArea {
                                 mouse-cursor: pointer;
@@ -104,7 +106,7 @@ export component SpeakerDialog inherits Rectangle {
 
                 Rectangle {
                     height: 1px;
-                    background: #eef2f6;
+                    background: Theme.divider;
                 }
 
                 // Body
@@ -130,10 +132,10 @@ export component SpeakerDialog inherits Rectangle {
                             height: 40px;
                             border-radius: 9px;
                             border-width: label-input.has-focus ? 1.5px : 1px;
-                            border-color: label-input.has-focus ? Theme.accent : #cbd5e1;
-                            background: #ffffff;
+                            border-color: label-input.has-focus ? Theme.accent : Theme.border-strong;
+                            background: Theme.bg;
                             drop-shadow-blur: label-input.has-focus ? 8px : 0px;
-                            drop-shadow-color: #2868e822;
+                            drop-shadow-color: Theme.accent-focus-ring;
                             animate border-color { duration: 100ms; }
 
                             HorizontalLayout {
@@ -151,7 +153,7 @@ export component SpeakerDialog inherits Rectangle {
                                         width: parent.width;
                                         height: parent.height;
                                         text: Localization.text("Speaker name…");
-                                        color: #94a3b8;
+                                        color: Theme.icon-subtle;
                                         font-size: 14px;
                                         font-weight: 400;
                                         vertical-alignment: center;
@@ -167,8 +169,8 @@ export component SpeakerDialog inherits Rectangle {
                                         font-weight: 500;
                                         vertical-alignment: center;
                                         single-line: true;
-                                        selection-background-color: #bfdbfe;
-                                        selection-foreground-color: #0f172a;
+                                        selection-background-color: Theme.accent-border;
+                                        selection-foreground-color: Theme.text-primary;
                                         init => {
                                             self.focus();
                                         }
@@ -193,7 +195,7 @@ export component SpeakerDialog inherits Rectangle {
                                         width: 22px;
                                         height: 22px;
                                         border-radius: 11px;
-                                        background: ta-clear.has-hover ? #e2e8f0 : #f1f5f9;
+                                        background: ta-clear.has-hover ? Theme.surface-active : Theme.surface-hover;
                                         animate background { duration: 100ms; }
                                         ta-clear := TouchArea {
                                             mouse-cursor: pointer;
@@ -208,7 +210,7 @@ export component SpeakerDialog inherits Rectangle {
                                             width: 9px;
                                             height: 9px;
                                             source: @image-url("../icons/x-lg.svg");
-                                            colorize: #64748b;
+                                            colorize: Theme.icon-muted;
                                         }
                                     }
                                 }
@@ -222,7 +224,7 @@ export component SpeakerDialog inherits Rectangle {
 
                         Rectangle {
                             height: 1px;
-                            background: #eef2f6;
+                            background: Theme.divider;
                         }
 
                         VerticalLayout {
@@ -253,8 +255,8 @@ export component SpeakerDialog inherits Rectangle {
                                     min-width: 84px;
                                     border-radius: 8px;
                                     border-width: 1px;
-                                    border-color: #cbd5e1;
-                                    background: ta-merge.has-hover ? #f1f5f9 : #f8fafc;
+                                    border-color: Theme.border-strong;
+                                    background: ta-merge.has-hover ? Theme.surface-hover : Theme.surface-alt;
                                     animate background { duration: 100ms; }
 
                                     ta-merge := TouchArea {
@@ -284,7 +286,7 @@ export component SpeakerDialog inherits Rectangle {
 
                 Rectangle {
                     height: 1px;
-                    background: #eef2f6;
+                    background: Theme.divider;
                 }
 
                 // Footer action bar
@@ -302,7 +304,7 @@ export component SpeakerDialog inherits Rectangle {
                         border-radius: 8px;
                         border-width: 1px;
                         border-color: Theme.card-border;
-                        background: ta-cancel.has-hover ? #f1f5f9 : #ffffff;
+                        background: ta-cancel.has-hover ? Theme.surface-hover : Theme.surface;
                         animate background { duration: 100ms; }
 
                         ta-cancel := TouchArea {
@@ -316,7 +318,7 @@ export component SpeakerDialog inherits Rectangle {
                             alignment: center;
                             Text {
                                 text: Localization.text("Cancel");
-                                color: #334155;
+                                color: Theme.text-secondary;
                                 font-size: 13px;
                                 font-weight: 600;
                                 vertical-alignment: center;
@@ -328,9 +330,8 @@ export component SpeakerDialog inherits Rectangle {
                         height: 36px;
                         min-width: 84px;
                         border-radius: 8px;
-                        background: root.draft-label == ""
-                            ? #93c5fd
-                            : (ta-save.has-hover ? #1d4ed8 : Theme.accent);
+                        background: (root.draft-label != "" && ta-save.has-hover) ? Theme.accent-hover : Theme.accent;
+                        opacity: root.draft-label == "" ? 0.5 : 1.0;
                         animate background { duration: 100ms; }
 
                         ta-save := TouchArea {
@@ -347,7 +348,7 @@ export component SpeakerDialog inherits Rectangle {
                             alignment: center;
                             Text {
                                 text: Localization.text("Save");
-                                color: #ffffff;
+                                color: Theme.on-accent;
                                 font-size: 13px;
                                 font-weight: 600;
                                 vertical-alignment: center;

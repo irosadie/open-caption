@@ -1,0 +1,141 @@
+name: Build and publish release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple silicon
+            os: macos-15
+            asset: macos-arm64
+            package: macos
+            macos_min: "13.4"
+          - name: macOS Intel
+            os: macos-15-intel
+            asset: macos-x86_64
+            package: macos
+            macos_min: "13.4"
+          - name: Windows x64
+            os: windows-2025
+            asset: windows-x86_64
+            package: windows
+            macos_min: ""
+          - name: Linux x64
+            os: ubuntu-22.04
+            asset: linux-x86_64
+            package: linux
+            macos_min: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
+
+      - name: Install Linux build dependencies
+        if: matrix.package == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential clang cmake libasound2-dev libclang-dev libfontconfig1-dev libfreetype6-dev libudev-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+
+      - name: Install macOS app bundler
+        if: matrix.package == 'macos'
+        run: cargo install cargo-bundle --version 0.12.0 --locked
+
+      - name: Build release binary
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p mn-app
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_min }}
+
+      - name: Package macOS app
+        if: matrix.package == 'macos'
+        shell: bash
+        run: |
+          cd native
+          cargo bundle --release -p mn-app --bin meeting-note-native --binary-path target/release/meeting-note-native
+          app="target/release/bundle/osx/Open Caption.app"
+          test -d "$app"
+          mkdir -p "$app/Contents/MacOS"
+          while IFS= read -r -d '' library; do
+            cp -L "$library" "$app/Contents/MacOS/"
+          done < <(find target/release -maxdepth 1 \( -name '*.dylib' -o -name '*.dylib.*' \) \( -type f -o -type l \) -print0)
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$app" "dist/OpenCaption-${GITHUB_REF_NAME}-${{ matrix.asset }}.zip"
+
+      - name: Package Windows portable app
+        if: matrix.package == 'windows'
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}"
+          $staging = "dist/OpenCaption-$version-${{ matrix.asset }}"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          Copy-Item "native/target/release/meeting-note-native.exe" $staging
+          Get-ChildItem "native/target/release" -Filter "*.dll" -File | ForEach-Object {
+            Copy-Item $_.FullName $staging
+          }
+          Compress-Archive -Path "$staging/*" -DestinationPath "dist/OpenCaption-$version-${{ matrix.asset }}.zip"
+
+      - name: Package Linux archive
+        if: matrix.package == 'linux'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME}"
+          staging="dist/OpenCaption-${version}-${{ matrix.asset }}"
+          mkdir -p "$staging"
+          cp native/target/release/meeting-note-native "$staging/"
+          while IFS= read -r -d '' library; do
+            cp -L "$library" "$staging/"
+          done < <(find native/target/release -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) \( -type f -o -type l \) -print0)
+          tar -czf "dist/OpenCaption-${version}-${{ matrix.asset }}.tar.gz" -C dist "OpenCaption-${version}-${{ matrix.asset }}"
+
+      - name: Upload platform artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenCaption-${{ matrix.asset }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Create checksums
+        run: |
+          find release-assets -mindepth 2 -type f -print0 | sort -z | xargs -0 sha256sum > release-assets/SHA256SUMS
+
+      - name: Publish release and assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release-assets/*/* release-assets/SHA256SUMS --title "Open Caption $GITHUB_REF_NAME" --generate-notes

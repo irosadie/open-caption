@@ -1,4 +1,4 @@
-import { Button, ScrollView, Palette } from "std-widgets.slint";
+import { Button, ScrollView } from "std-widgets.slint";
 import { Localization } from "localization.slint";
 import { Theme, GlossRow, GlossLine, CaptionRow, ModelEntryItem, SessionHistoryItem, HistoryCaptionRow } from "theme.slint";
 import { CaptionBanner } from "components/caption_banner.slint";
@@ -10,15 +10,15 @@ import { SettingsView, ToggleSwitch } from "components/settings_view.slint";
 import { HistoriesView } from "components/histories_view.slint";
 import { LanguagePair } from "components/language_pair.slint";
 
-export { OverlayHudWindow, GlossRow, GlossLine, CaptionRow, ModelEntryItem, SessionHistoryItem, HistoryCaptionRow, Localization }
+export { OverlayHudWindow, GlossRow, GlossLine, CaptionRow, ModelEntryItem, SessionHistoryItem, HistoryCaptionRow, Localization, Theme }
 
 component MiniLevelMeter inherits Rectangle {
     in property <float> level: 0.0;
     in property <bool> active: false;
-    in property <color> soft-color: #0ea5e9;   // Pelan (biru)
-    in property <color> mid-color: #10b981;    // Sedang/Normal (hijau)
-    in property <color> loud-color: #f59e0b;   // Kuat (oranye)
-    in property <color> peak-color: #ef4444;   // Sangat kuat / peak (merah)
+    in property <color> soft-color: Theme.meter-soft;   // Pelan (biru)
+    in property <color> mid-color: Theme.meter-mid;     // Sedang/Normal (hijau)
+    in property <color> loud-color: Theme.meter-loud;   // Kuat (oranye)
+    in property <color> peak-color: Theme.meter-peak;   // Sangat kuat / peak (merah)
 
     width: 23px;
     height: 18px;
@@ -35,7 +35,7 @@ component MiniLevelMeter inherits Rectangle {
                 width: 3px;
                 height: lit ? 6px : 4px;
                 border-radius: 1.5px;
-                background: !root.active ? #e2e8f0 : (lit ? (root.level < 0.36 ? root.soft-color : root.mid-color) : #cbd5e1);
+                background: !root.active ? Theme.meter-idle : (lit ? (root.level < 0.36 ? root.soft-color : root.mid-color) : Theme.meter-unlit);
                 animate height { duration: 75ms; easing: ease-out; }
                 animate background { duration: 75ms; }
             }
@@ -48,7 +48,7 @@ component MiniLevelMeter inherits Rectangle {
                 width: 3px;
                 height: lit ? 9px : 4px;
                 border-radius: 1.5px;
-                background: !root.active ? #e2e8f0 : (lit ? (root.level < 0.36 ? root.soft-color : root.mid-color) : #cbd5e1);
+                background: !root.active ? Theme.meter-idle : (lit ? (root.level < 0.36 ? root.soft-color : root.mid-color) : Theme.meter-unlit);
                 animate height { duration: 75ms; easing: ease-out; }
                 animate background { duration: 75ms; }
             }
@@ -61,7 +61,7 @@ component MiniLevelMeter inherits Rectangle {
                 width: 3px;
                 height: lit ? 13px : 4px;
                 border-radius: 1.5px;
-                background: !root.active ? #e2e8f0 : (lit ? root.mid-color : #cbd5e1);
+                background: !root.active ? Theme.meter-idle : (lit ? root.mid-color : Theme.meter-unlit);
                 animate height { duration: 75ms; easing: ease-out; }
                 animate background { duration: 75ms; }
             }
@@ -74,7 +74,7 @@ component MiniLevelMeter inherits Rectangle {
                 width: 3px;
                 height: lit ? 16px : 4px;
                 border-radius: 1.5px;
-                background: !root.active ? #e2e8f0 : (lit ? root.loud-color : #cbd5e1);
+                background: !root.active ? Theme.meter-idle : (lit ? root.loud-color : Theme.meter-unlit);
                 animate height { duration: 75ms; easing: ease-out; }
                 animate background { duration: 75ms; }
             }
@@ -87,7 +87,7 @@ component MiniLevelMeter inherits Rectangle {
                 width: 3px;
                 height: lit ? 12px : 4px;
                 border-radius: 1.5px;
-                background: !root.active ? #e2e8f0 : (lit ? root.peak-color : #cbd5e1);
+                background: !root.active ? Theme.meter-idle : (lit ? root.peak-color : Theme.meter-unlit);
                 animate height { duration: 75ms; easing: ease-out; }
                 animate background { duration: 75ms; }
             }
@@ -96,15 +96,13 @@ component MiniLevelMeter inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Meeting Notes";
+    title: Theme.app-name;
+    icon: @image-url("../assets/app-icon.png");
     preferred-width: 1440px;
     preferred-height: 1000px;
     min-width: 920px;
     min-height: 700px;
     background: Theme.bg;
-    init => {
-        Palette.color-scheme = ColorScheme.light;
-    }
 
     in property <bool> is-recording: false;
     in-out property <bool> mic-check-active: false;
@@ -113,10 +111,14 @@ export component AppWindow inherits Window {
     in property <float> mic-level: 0.0;
     in-out property <bool> noise-canceling-enabled: true;
     in property <string> active-models-text: "Whisper · Online · Speaker Auto";
+    in property <string> app-version: "";
     in-out property <string> notification-text: "";
     in-out property <string> settings-status-text: "";
     in-out property <bool> settings-status-is-error: false;
+    in-out property <bool> history-is-fetching: false;
+    in-out property <bool> is-scanning-devices: false;
     in-out property <int> interface-language-index: 0;
+    in-out property <int> theme-mode-index: 0;
 
     in property <[string]> primary-devices: [];
     in-out property <int> primary-device-index: 0;
@@ -152,6 +154,10 @@ export component AppWindow inherits Window {
     in-out property <[string]> merge-target-labels: [];
     in-out property <int> merge-target-index: 0;
     in-out property <bool> model-modal-open: false;
+    in-out property <string> draft-speech-model-id: "";
+    in-out property <string> draft-translation-model-id: "";
+    in-out property <string> draft-speaker-model-id: "";
+    in-out property <bool> model-apply-in-progress: false;
     in property <[ModelEntryItem]> speech-models: [];
     in property <[ModelEntryItem]> translation-models: [];
     in property <[ModelEntryItem]> speaker-models: [];
@@ -194,18 +200,22 @@ export component AppWindow inherits Window {
     callback toggle-noise-canceling(bool);
     callback languages-changed(int, int);
     callback interface-language-changed(int);
+    callback theme-mode-changed(int);
     callback overlay-settings-changed();
     callback caption-banner-width-changed(float);
     callback toggle-overlay();
     callback open-models();
+    callback open-external-url(string);
     callback refresh-devices();
     callback speaker-badge-clicked(string, string);
     callback save-speaker-rename(string, string);
     callback merge-speaker(string, int);
-    callback select-model(string, string);
+    callback apply-models(string, string, string);
     callback download-model(string, string);
     callback add-custom-model(string, string, string);
     callback open-histories();
+    callback refresh-history();
+    callback history-speaker-badge-clicked(string, string, string);
     callback select-history-session(string);
     callback change-history-session-page(int);
     callback change-history-caption-page(int);
@@ -227,30 +237,38 @@ export component AppWindow inherits Window {
         background: Theme.bg;
 
         if !root.settings-page-open && !root.histories-page-open: VerticalLayout {
-            padding-left: 40px;
-            padding-right: 40px;
-            padding-top: 28px;
-            padding-bottom: 28px;
             spacing: 0;
 
             // --- Header Bar ---
             Rectangle {
                 height: 64px;
+                background: Theme.surface;
                 HorizontalLayout {
+                    padding-left: 32px;
+                    padding-right: 32px;
                     alignment: space-between;
 
                     // Left: App title + status
                     VerticalLayout {
                         alignment: center;
+                        cross-axis-self-alignment: center;
                         HorizontalLayout {
-                            spacing: 18px;
-                            Text { text: "Meeting Notes"; color: Theme.text-primary; font-size: 28px; font-weight: 700; vertical-alignment: center; }
-                            Rectangle { width: 1px; height: 28px; background: Theme.divider; }
+                            spacing: 12px;
+                            Image {
+                                width: 24px;
+                                height: 17px;
+                                image-fit: contain;
+                                source: Theme.dark ? @image-url("../assets/app-icon-mark.png") : @image-url("../assets/app-icon-mark-dark.png");
+                                cross-axis-self-alignment: center;
+                            }
+                            Text { text: Theme.app-name; color: Theme.text-primary; font-size: 20px; font-weight: 700; vertical-alignment: center; cross-axis-self-alignment: center; }
+                            Rectangle { width: 1px; height: 18px; background: Theme.divider; cross-axis-self-alignment: center; }
                             HorizontalLayout {
                                 spacing: 10px;
+                                cross-axis-self-alignment: center;
                                 Rectangle {
                                     width: 10px; height: 10px; border-radius: 5px;
-                                    background: root.is-recording ? Theme.danger : #aeb4bd;
+                                    background: root.is-recording ? Theme.danger : Theme.status-idle-dot;
                                     y: (parent.height - self.height) / 2;
                                 }
                                 Text { text: root.is-recording ? Localization.text("Recording") : Localization.text("Ready"); color: Theme.text-primary; font-size: 16px; font-weight: 600; vertical-alignment: center; }
@@ -263,17 +281,19 @@ export component AppWindow inherits Window {
                     // Right: Actions (New meeting + History + Record)
                     VerticalLayout {
                         alignment: center;
+                        cross-axis-self-alignment: center;
                         HorizontalLayout {
                             spacing: 12px;
 
                             Rectangle {
                                 property <bool> can-reset: root.is-recording || root.timeline-total-count > 0 || root.live-has-caption || root.recording-seconds > 0;
                                 width: 148px; height: 44px;
-                                background: can-reset && ta-new.has-hover ? #f1f5f9 : #ffffff;
+                                background: can-reset && ta-new.has-hover ? Theme.surface-hover : Theme.surface;
                                 border-width: 1px; border-color: Theme.card-border; border-radius: 10px;
                                 opacity: can-reset ? 1.0 : 0.45;
                                 animate background { duration: 100ms; }
                                 ta-new := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
                                     enabled: can-reset;
                                     clicked => {
                                         root.active-popover = 0;
@@ -288,7 +308,7 @@ export component AppWindow inherits Window {
                                             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                             source: @image-url("icons/plus.svg");
                                             width: 16px; height: 16px;
-                                            colorize: #475569;
+                                            colorize: Theme.icon-muted;
                                         }
                                     }
                                     Text { text: Localization.text("New meeting"); color: Theme.text-primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
@@ -297,10 +317,11 @@ export component AppWindow inherits Window {
 
                             Rectangle {
                                 width: 136px; height: 44px;
-                                background: ta-hist.has-hover ? #f1f5f9 : #ffffff;
+                                background: ta-hist.has-hover ? Theme.surface-hover : Theme.surface;
                                 border-width: 1px; border-color: Theme.card-border; border-radius: 10px;
                                 animate background { duration: 100ms; }
                                 ta-hist := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
                                     clicked => {
                                         root.active-popover = 0;
                                         root.histories-page-open = true;
@@ -315,7 +336,7 @@ export component AppWindow inherits Window {
                                             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                             source: @image-url("icons/clock-history.svg");
                                             width: 16px; height: 16px;
-                                            colorize: #475569;
+                                            colorize: Theme.icon-muted;
                                         }
                                     }
                                     Text { text: Localization.text("History"); color: Theme.text-primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
@@ -323,6 +344,7 @@ export component AppWindow inherits Window {
                             }
 
                             TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
                                 width: 195px; height: 44px;
                                 clicked => {
                                     if !root.is-recording { root.recording-seconds = 0; }
@@ -338,6 +360,7 @@ export component AppWindow inherits Window {
                                                 x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                                 source: @image-url("icons/stop-fill.svg");
                                                 width: 14px; height: 14px;
+                                                colorize: Theme.on-accent;
                                             }
                                         }
                                         if !root.is-recording: Rectangle {
@@ -346,10 +369,10 @@ export component AppWindow inherits Window {
                                                 x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                                 source: @image-url("icons/mic.svg");
                                                 width: 16px; height: 16px;
-                                                colorize: #ffffff;
+                                                colorize: Theme.on-accent;
                                             }
                                         }
-                                        Text { text: root.is-recording ? Localization.text("Stop recording") : Localization.text("Start recording"); color: #ffffff; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: root.is-recording ? Localization.text("Stop recording") : Localization.text("Start recording"); color: Theme.on-accent; font-size: 15px; font-weight: 600; vertical-alignment: center; }
                                     }
                                 }
                             }
@@ -360,243 +383,248 @@ export component AppWindow inherits Window {
 
             Rectangle { height: 1px; background: Theme.divider; }
 
-            // --- Sub-Header Devices & Controls Bar (Rata Tengah) ---
-            Rectangle {
-                height: 56px;
-                background: #ffffff00;
+            VerticalLayout {
+                padding-left: 40px;
+                padding-right: 40px;
+                padding-top: 28px;
+                padding-bottom: 28px;
+                spacing: 0;
 
-                HorizontalLayout {
-                    spacing: 14px;
+                // --- Sub-Header Devices & Controls Bar (Rata Tengah) ---
+                Rectangle {
+                    height: 56px;
+                    background: #ffffff00;
 
-                    // 1. System audio
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 300px; height: 38px;
-                            border-radius: 8px;
-                            background: root.active-popover == 1 ? #eff6ff : (ta-sa.has-hover ? #f1f5f9 : #ffffff00);
-                            animate background { duration: 100ms; }
-                            ta-sa := TouchArea {
-                                clicked => { root.active-popover = root.active-popover == 1 ? 0 : 1; }
-                            }
-                            HorizontalLayout {
-                                padding-left: 8px; padding-right: 10px; spacing: 8px;
-                                Rectangle {
-                                    width: 20px; background: #ffffff00;
-                                    Image {
-                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                        source: @image-url("icons/volume-up.svg");
-                                        width: 18px; height: 18px;
-                                        colorize: #2563eb;
-                                    }
-                                }
-                                Text { text: Localization.text("System audio:"); color: Theme.text-muted; font-size: 14px; vertical-alignment: center; }
-                                Text { text: root.primary-device-label; color: Theme.text-primary; font-size: 14px; font-weight: 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                                VerticalLayout {
-                                    alignment: center;
-                                    MiniLevelMeter {
-                                        level: root.system-audio-level;
-                                        active: root.is-recording;
-                                    }
-                                }
-                                Rectangle {
-                                    width: 16px;
-                                    background: #ffffff00;
-                                    Image {
-                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                        source: root.active-popover == 1 ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
-                                        width: 14px; height: 14px;
-                                        colorize: root.active-popover == 1 ? #2563eb : Theme.text-muted;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    HorizontalLayout {
+                        spacing: 14px;
 
-                    // Divider 1
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle { width: 1px; height: 22px; background: Theme.divider; }
-                    }
-
-                    // 2. Microphone
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 300px; height: 38px;
-                            border-radius: 8px;
-                            background: root.active-popover == 2 ? #eff6ff : (ta-mic.has-hover ? #f1f5f9 : #ffffff00);
-                            animate background { duration: 100ms; }
-                            ta-mic := TouchArea {
-                                clicked => { root.active-popover = root.active-popover == 2 ? 0 : 2; }
-                            }
-                            HorizontalLayout {
-                                padding-left: 8px; padding-right: 10px; spacing: 8px;
-                                Rectangle {
-                                    width: 20px; background: #ffffff00;
-                                    Image {
-                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                        source: @image-url("icons/mic.svg");
-                                        width: 18px; height: 18px;
-                                        colorize: root.secondary-device-index > 0 ? #2563eb : #94a3b8;
-                                    }
+                        // 1. System audio
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 300px; height: 38px;
+                                border-radius: 8px;
+                                background: root.active-popover == 1 ? Theme.accent-soft : (ta-sa.has-hover ? Theme.surface-hover : #ffffff00);
+                                animate background { duration: 100ms; }
+                                ta-sa := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.active-popover = root.active-popover == 1 ? 0 : 1; }
                                 }
-                                Text { text: Localization.text("Microphone:"); color: Theme.text-muted; font-size: 14px; vertical-alignment: center; }
-                                Text { text: root.secondary-device-label; color: root.secondary-device-index > 0 ? Theme.text-primary : Theme.text-muted; font-size: 14px; font-weight: 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                                VerticalLayout {
-                                    alignment: center;
-                                    MiniLevelMeter {
-                                        level: root.mic-level;
-                                        active: root.is-recording && root.secondary-device-index > 0;
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 10px; spacing: 8px;
+                                    Rectangle {
+                                        width: 20px; background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: @image-url("icons/volume-up.svg");
+                                            width: 18px; height: 18px;
+                                            colorize: Theme.accent;
+                                        }
                                     }
-                                }
-                                Rectangle {
-                                    width: 16px;
-                                    background: #ffffff00;
-                                    Image {
-                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                        source: root.active-popover == 2 ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
-                                        width: 14px; height: 14px;
-                                        colorize: root.active-popover == 2 ? #2563eb : Theme.text-muted;
+                                    Text { text: Localization.text("System audio:"); color: Theme.text-muted; font-size: 14px; vertical-alignment: center; }
+                                    Text { text: root.primary-device-label; color: Theme.text-primary; font-size: 14px; font-weight: 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        MiniLevelMeter {
+                                            level: root.system-audio-level;
+                                            active: root.is-recording;
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 16px;
+                                        background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: root.active-popover == 1 ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
+                                            width: 14px; height: 14px;
+                                            colorize: root.active-popover == 1 ? Theme.accent : Theme.text-muted;
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Divider 2
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle { width: 1px; height: 22px; background: Theme.divider; }
-                    }
+                        // Divider 1
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle { width: 1px; height: 22px; background: Theme.divider; }
+                        }
 
-                    // 3. Languages
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 280px; height: 38px;
-                            border-radius: 8px;
-                            background: root.active-popover == 3 ? #eff6ff : (ta-lang.has-hover ? #f1f5f9 : #ffffff00);
-                            animate background { duration: 100ms; }
-                            ta-lang := TouchArea {
-                                clicked => { root.active-popover = root.active-popover == 3 ? 0 : 3; }
-                            }
-                            HorizontalLayout {
-                                padding-left: 8px; padding-right: 10px; spacing: 8px;
-                                Rectangle {
-                                    width: 20px; background: #ffffff00;
-                                    Image {
-                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                        source: @image-url("icons/translate.svg");
-                                        width: 18px; height: 18px;
-                                        colorize: #2563eb;
+                        // 2. Microphone
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 300px; height: 38px;
+                                border-radius: 8px;
+                                background: root.active-popover == 2 ? Theme.accent-soft : (ta-mic.has-hover ? Theme.surface-hover : #ffffff00);
+                                animate background { duration: 100ms; }
+                                ta-mic := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.active-popover = root.active-popover == 2 ? 0 : 2; }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 10px; spacing: 8px;
+                                    Rectangle {
+                                        width: 20px; background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: @image-url("icons/mic.svg");
+                                            width: 18px; height: 18px;
+                                            colorize: root.secondary-device-index > 0 ? Theme.accent : Theme.icon-subtle;
+                                        }
                                     }
-                                }
-                                LanguagePair {
-                                    source: root.source-language-label;
-                                    target: root.target-language-label;
-                                    foreground: Theme.text-primary;
-                                    arrow-color: Theme.text-muted;
-                                    font-size: 14px;
-                                    font-weight: 500;
-                                    arrow-size: 14px;
-                                    pair-spacing: 6px;
-                                }
-                                Rectangle { horizontal-stretch: 1; background: #ffffff00; }
-                                Rectangle {
-                                    width: 16px;
-                                    background: #ffffff00;
-                                    Image {
-                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                        source: root.active-popover == 3 ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
-                                        width: 14px; height: 14px;
-                                        colorize: root.active-popover == 3 ? #2563eb : Theme.text-muted;
+                                    Text { text: Localization.text("Microphone:"); color: Theme.text-muted; font-size: 14px; vertical-alignment: center; }
+                                    Text { text: root.secondary-device-label; color: root.secondary-device-index > 0 ? Theme.text-primary : Theme.text-muted; font-size: 14px; font-weight: 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        MiniLevelMeter {
+                                            level: root.mic-level;
+                                            active: root.is-recording && root.secondary-device-index > 0;
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 16px;
+                                        background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: root.active-popover == 2 ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
+                                            width: 14px; height: 14px;
+                                            colorize: root.active-popover == 2 ? Theme.accent : Theme.text-muted;
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    Rectangle { horizontal-stretch: 1; background: #ffffff00; }
+                        // Divider 2
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle { width: 1px; height: 22px; background: Theme.divider; }
+                        }
 
-                    // 4. Settings
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 110px; height: 38px;
-                            border-radius: 8px;
-                            background: ta-set.has-hover ? #f1f5f9 : #ffffff00;
-                            animate background { duration: 100ms; }
-                            ta-set := TouchArea {
-                                clicked => {
-                                    root.active-popover = 0;
-                                    root.settings-tab = 0;
-                                    root.settings-status-text = "";
-                                    root.settings-status-is-error = false;
-                                    root.settings-page-open = true;
+                        // 3. Languages
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 280px; height: 38px;
+                                border-radius: 8px;
+                                background: root.active-popover == 3 ? Theme.accent-soft : (ta-lang.has-hover ? Theme.surface-hover : #ffffff00);
+                                animate background { duration: 100ms; }
+                                ta-lang := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.active-popover = root.active-popover == 3 ? 0 : 3; }
                                 }
-                            }
-                            HorizontalLayout {
-                                padding-left: 8px; padding-right: 8px; spacing: 8px; alignment: end;
-                                Rectangle {
-                                    width: 20px; background: #ffffff00;
-                                    Image {
-                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                        source: @image-url("icons/gear.svg");
-                                        width: 18px; height: 18px;
-                                        colorize: #475569;
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 10px; spacing: 8px;
+                                    Rectangle {
+                                        width: 20px; background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: @image-url("icons/translate.svg");
+                                            width: 18px; height: 18px;
+                                            colorize: Theme.accent;
+                                        }
+                                    }
+                                    LanguagePair {
+                                        source: root.source-language-label;
+                                        target: root.target-language-label;
+                                        foreground: Theme.text-primary;
+                                        arrow-color: Theme.text-muted;
+                                        font-size: 14px;
+                                        font-weight: 500;
+                                        arrow-size: 14px;
+                                        pair-spacing: 6px;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; background: #ffffff00; }
+                                    Rectangle {
+                                        width: 16px;
+                                        background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: root.active-popover == 3 ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
+                                            width: 14px; height: 14px;
+                                            colorize: root.active-popover == 3 ? Theme.accent : Theme.text-muted;
+                                        }
                                     }
                                 }
-                                Text { text: Localization.text("Settings"); color: Theme.text-primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
+                            }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; background: #ffffff00; }
+
+                        // 4. Settings
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 110px; height: 38px;
+                                border-radius: 8px;
+                                background: ta-set.has-hover ? Theme.surface-hover : #ffffff00;
+                                animate background { duration: 100ms; }
+                                ta-set := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => {
+                                        root.active-popover = 0;
+                                        root.settings-tab = 0;
+                                        root.settings-status-text = "";
+                                        root.settings-status-is-error = false;
+                                        root.settings-page-open = true;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px; spacing: 8px; alignment: end;
+                                    Rectangle {
+                                        width: 20px; background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: @image-url("icons/gear.svg");
+                                            width: 18px; height: 18px;
+                                            colorize: Theme.icon-muted;
+                                        }
+                                    }
+                                    Text { text: Localization.text("Settings"); color: Theme.text-primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            Rectangle { height: 1px; background: Theme.divider; }
+                Rectangle { height: 1px; background: Theme.divider; }
 
-            CaptionBanner {
-                horizontal-stretch: 1;
-                vertical-stretch: 0;
-                source-text: root.live-source-text;
-                translated-text: root.live-translated-text;
-                has-live-caption: root.live-has-caption;
-                timestamp: root.live-timestamp;
-                speaker-id: root.live-speaker-id;
-                speaker-label: root.live-speaker-label;
-                speaker-color: root.live-speaker-color;
-                has-speaker: root.live-has-speaker;
-                overlay-open: root.overlay-open;
-                gloss-enabled: root.gloss-enabled;
-                gloss-lines: root.live-gloss-lines;
-                audio-level: root.audio-level;
-                is-recording: root.is-recording;
-                toggle-overlay => { root.toggle-overlay(); }
-                open-caption-settings => {
-                    root.active-popover = 0;
-                    root.settings-tab = 2;
-                    root.settings-status-text = "";
-                    root.settings-status-is-error = false;
-                    root.settings-page-open = true;
+                CaptionBanner {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 0;
+                    source-text: root.live-source-text;
+                    translated-text: root.live-translated-text;
+                    has-live-caption: root.live-has-caption;
+                    timestamp: root.live-timestamp;
+                    speaker-id: root.live-speaker-id;
+                    speaker-label: root.live-speaker-label;
+                    speaker-color: root.live-speaker-color;
+                    has-speaker: root.live-has-speaker;
+                    overlay-open: root.overlay-open;
+                    gloss-enabled: root.gloss-enabled;
+                    gloss-lines: root.live-gloss-lines;
+                    audio-level: root.audio-level;
+                    is-recording: root.is-recording;
+                    toggle-overlay => { root.toggle-overlay(); }
+                    toggle-gloss => { root.gloss-enabled = !root.gloss-enabled; }
+                    speaker-clicked(id, lbl) => { root.speaker-badge-clicked(id, lbl); }
+                    banner-width-changed(width-px) => { root.caption-banner-width-changed(width-px); }
                 }
-                toggle-gloss => { root.gloss-enabled = !root.gloss-enabled; }
-                speaker-clicked(id, lbl) => { root.speaker-badge-clicked(id, lbl); }
-                banner-width-changed(width-px) => { root.caption-banner-width-changed(width-px); }
-            }
 
-            Rectangle { height: 1px; background: Theme.divider; }
+                Rectangle { height: 1px; background: Theme.divider; }
 
-            TimelineList {
-                horizontal-stretch: 1;
-                vertical-stretch: 1;
-                rows: root.timeline-rows;
-                total-count: root.timeline-total-count;
-                speaker-clicked(id, lbl) => { root.speaker-badge-clicked(id, lbl); }
-                open-history => {
-                    root.active-popover = 0;
-                    root.histories-page-open = true;
-                    root.open-histories();
+                TimelineList {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                    rows: root.timeline-rows;
+                    total-count: root.timeline-total-count;
+                    speaker-clicked(id, lbl) => { root.speaker-badge-clicked(id, lbl); }
+                    open-history => {
+                        root.active-popover = 0;
+                        root.histories-page-open = true;
+                        root.open-histories();
+                    }
                 }
             }
         }
@@ -608,6 +636,7 @@ export component AppWindow inherits Window {
             background: #00000000;
 
             TouchArea {
+                mouse-cursor: MouseCursor.pointer;
                 clicked => { root.active-popover = 0; }
             }
 
@@ -617,13 +646,14 @@ export component AppWindow inherits Window {
                 y: 146px;
                 width: 340px;
                 height: Math.min(280px, root.primary-devices.length * 38px + 54px);
-                background: #ffffff;
+                background: Theme.popover-bg;
+                backdrop-blur: Theme.popover-blur;
                 border-width: 1px;
-                border-color: Theme.card-border;
+                border-color: Theme.modal-border;
                 border-radius: 12px;
-                drop-shadow-blur: 18px;
-                drop-shadow-offset-y: 6px;
-                drop-shadow-color: #0f172a22;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: Theme.shadow-strong;
 
                 TouchArea {}
 
@@ -647,8 +677,9 @@ export component AppWindow inherits Window {
                             width: 26px;
                             height: 26px;
                             border-radius: 6px;
-                            background: ta-ref-sa.has-hover ? #f1f5f9 : #ffffff00;
+                            background: ta-ref-sa.has-hover ? Theme.surface-hover : #ffffff00;
                             ta-ref-sa := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
                                 clicked => { root.refresh-devices(); }
                             }
                             Image {
@@ -657,7 +688,7 @@ export component AppWindow inherits Window {
                                 width: 14px;
                                 height: 14px;
                                 source: @image-url("icons/refresh.svg");
-                                colorize: #475569;
+                                colorize: Theme.icon-muted;
                             }
                         }
                     }
@@ -671,8 +702,9 @@ export component AppWindow inherits Window {
                             for dev[idx] in root.primary-devices: Rectangle {
                                 height: 36px;
                                 border-radius: 8px;
-                                background: idx == root.primary-device-index ? #eff6ff : (ta-p1.has-hover ? #f1f5f9 : #ffffff00);
+                                background: idx == root.primary-device-index ? Theme.accent-soft : (ta-p1.has-hover ? Theme.surface-hover : #ffffff00);
                                 ta-p1 := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
                                     clicked => {
                                         root.primary-device-index = idx;
                                         root.active-popover = 0;
@@ -685,7 +717,7 @@ export component AppWindow inherits Window {
                                     spacing: 8px;
                                     Text {
                                         text: dev;
-                                        color: idx == root.primary-device-index ? #1d4ed8 : Theme.text-primary;
+                                        color: idx == root.primary-device-index ? Theme.accent-text : Theme.text-primary;
                                         font-size: 13px;
                                         font-weight: idx == root.primary-device-index ? 600 : 400;
                                         vertical-alignment: center;
@@ -701,7 +733,7 @@ export component AppWindow inherits Window {
                                             width: 14px;
                                             height: 14px;
                                             source: @image-url("icons/check.svg");
-                                            colorize: #2563eb;
+                                            colorize: Theme.accent;
                                         }
                                     }
                                 }
@@ -717,13 +749,14 @@ export component AppWindow inherits Window {
                 y: 146px;
                 width: 340px;
                 height: Math.min(320px, root.secondary-devices.length * 38px + 94px);
-                background: #ffffff;
+                background: Theme.popover-bg;
+                backdrop-blur: Theme.popover-blur;
                 border-width: 1px;
-                border-color: Theme.card-border;
+                border-color: Theme.modal-border;
                 border-radius: 12px;
-                drop-shadow-blur: 18px;
-                drop-shadow-offset-y: 6px;
-                drop-shadow-color: #0f172a22;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: Theme.shadow-strong;
 
                 TouchArea {}
 
@@ -747,8 +780,9 @@ export component AppWindow inherits Window {
                             width: 26px;
                             height: 26px;
                             border-radius: 6px;
-                            background: ta-ref-mic.has-hover ? #f1f5f9 : #ffffff00;
+                            background: ta-ref-mic.has-hover ? Theme.surface-hover : #ffffff00;
                             ta-ref-mic := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
                                 clicked => { root.refresh-devices(); }
                             }
                             Image {
@@ -757,7 +791,7 @@ export component AppWindow inherits Window {
                                 width: 14px;
                                 height: 14px;
                                 source: @image-url("icons/refresh.svg");
-                                colorize: #475569;
+                                colorize: Theme.icon-muted;
                             }
                         }
                     }
@@ -771,8 +805,9 @@ export component AppWindow inherits Window {
                             for dev[idx] in root.secondary-devices: Rectangle {
                                 height: 36px;
                                 border-radius: 8px;
-                                background: idx == root.secondary-device-index ? #eff6ff : (ta-p2.has-hover ? #f1f5f9 : #ffffff00);
+                                background: idx == root.secondary-device-index ? Theme.accent-soft : (ta-p2.has-hover ? Theme.surface-hover : #ffffff00);
                                 ta-p2 := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
                                     clicked => {
                                         root.secondary-device-index = idx;
                                         root.active-popover = 0;
@@ -785,7 +820,7 @@ export component AppWindow inherits Window {
                                     spacing: 8px;
                                     Text {
                                         text: idx == 0 ? Localization.text("Off (No microphone)") : dev;
-                                        color: idx == root.secondary-device-index ? #1d4ed8 : (idx == 0 ? Theme.text-muted : Theme.text-primary);
+                                        color: idx == root.secondary-device-index ? Theme.accent-text : (idx == 0 ? Theme.text-muted : Theme.text-primary);
                                         font-size: 13px;
                                         font-weight: idx == root.secondary-device-index ? 600 : 400;
                                         vertical-alignment: center;
@@ -801,7 +836,7 @@ export component AppWindow inherits Window {
                                             width: 14px;
                                             height: 14px;
                                             source: @image-url("icons/check.svg");
-                                            colorize: #2563eb;
+                                            colorize: Theme.accent;
                                         }
                                     }
                                 }
@@ -842,13 +877,14 @@ export component AppWindow inherits Window {
                 y: 146px;
                 width: 440px;
                 height: 316px;
-                background: #ffffff;
+                background: Theme.popover-bg;
+                backdrop-blur: Theme.popover-blur;
                 border-width: 1px;
-                border-color: Theme.card-border;
+                border-color: Theme.modal-border;
                 border-radius: 12px;
-                drop-shadow-blur: 18px;
-                drop-shadow-offset-y: 6px;
-                drop-shadow-color: #0f172a22;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: Theme.shadow-strong;
 
                 TouchArea {}
 
@@ -895,9 +931,10 @@ export component AppWindow inherits Window {
                                 width: 68px;
                                 height: 26px;
                                 border-radius: 6px;
-                                background: root.source-lang-index == 9 ? #f8fafc : (ta-swap.has-hover ? #e2e8f0 : #f1f5f9);
+                                background: root.source-lang-index == 9 ? Theme.surface-alt : (ta-swap.has-hover ? Theme.surface-active : Theme.surface-hover);
                                 opacity: root.source-lang-index == 9 ? 0.5 : 1.0;
                                 ta-swap := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
                                     enabled: root.source-lang-index != 9;
                                     clicked => {
                                         if root.source-lang-index != 9 {
@@ -922,18 +959,19 @@ export component AppWindow inherits Window {
                                             width: 12px;
                                             height: 12px;
                                             source: @image-url("icons/arrow-left-right.svg");
-                                            colorize: #475569;
+                                            colorize: Theme.icon-muted;
                                         }
                                     }
-                            Text { text: Localization.text("Swap"); color: #334155; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                            Text { text: Localization.text("Swap"); color: Theme.text-secondary; font-size: 12px; font-weight: 500; vertical-alignment: center; }
                                 }
                             }
                             Rectangle {
                                 width: 26px;
                                 height: 26px;
                                 border-radius: 6px;
-                                background: ta-close-lang.has-hover ? #f1f5f9 : #ffffff00;
+                                background: ta-close-lang.has-hover ? Theme.surface-hover : #ffffff00;
                                 ta-close-lang := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
                                     clicked => { root.active-popover = 0; }
                                 }
                                 Image {
@@ -942,7 +980,7 @@ export component AppWindow inherits Window {
                                     width: 12px;
                                     height: 12px;
                                     source: @image-url("icons/x-lg.svg");
-                                    colorize: #64748b;
+                                    colorize: Theme.icon-muted;
                                 }
                             }
                         }
@@ -973,8 +1011,9 @@ export component AppWindow inherits Window {
                                     for lang[idx] in root.language-options: Rectangle {
                                         height: 32px;
                                         border-radius: 7px;
-                                        background: idx == root.source-lang-index ? #eff6ff : (ta-ls.has-hover ? #f1f5f9 : #ffffff00);
+                                        background: idx == root.source-lang-index ? Theme.accent-soft : (ta-ls.has-hover ? Theme.surface-hover : #ffffff00);
                                         ta-ls := TouchArea {
+                                            mouse-cursor: MouseCursor.pointer;
                                             clicked => {
                                                 root.source-lang-index = idx;
                                                 root.languages-changed(root.source-lang-index, root.target-lang-index);
@@ -986,7 +1025,7 @@ export component AppWindow inherits Window {
                                             spacing: 6px;
                                             Text {
                                                 text: lang;
-                                                color: idx == root.source-lang-index ? #1d4ed8 : Theme.text-primary;
+                                                color: idx == root.source-lang-index ? Theme.accent-text : Theme.text-primary;
                                                 font-size: 13px;
                                                 font-weight: idx == root.source-lang-index ? 600 : 400;
                                                 vertical-alignment: center;
@@ -1002,7 +1041,7 @@ export component AppWindow inherits Window {
                                                     width: 13px;
                                                     height: 13px;
                                                     source: @image-url("icons/check.svg");
-                                                    colorize: #2563eb;
+                                                    colorize: Theme.accent;
                                                 }
                                             }
                                         }
@@ -1033,8 +1072,9 @@ export component AppWindow inherits Window {
                                         visible: idx < 9;
                                         height: idx < 9 ? 32px : 0px;
                                         border-radius: 7px;
-                                        background: idx == root.target-lang-index ? #eff6ff : (ta-lt.has-hover ? #f1f5f9 : #ffffff00);
+                                        background: idx == root.target-lang-index ? Theme.accent-soft : (ta-lt.has-hover ? Theme.surface-hover : #ffffff00);
                                         ta-lt := TouchArea {
+                                            mouse-cursor: MouseCursor.pointer;
                                             enabled: idx < 9;
                                             clicked => {
                                                 root.target-lang-index = idx;
@@ -1047,7 +1087,7 @@ export component AppWindow inherits Window {
                                             spacing: 6px;
                                             Text {
                                                 text: lang;
-                                                color: idx == root.target-lang-index ? #1d4ed8 : Theme.text-primary;
+                                                color: idx == root.target-lang-index ? Theme.accent-text : Theme.text-primary;
                                                 font-size: 13px;
                                                 font-weight: idx == root.target-lang-index ? 600 : 400;
                                                 vertical-alignment: center;
@@ -1063,7 +1103,7 @@ export component AppWindow inherits Window {
                                                     width: 13px;
                                                     height: 13px;
                                                     source: @image-url("icons/check.svg");
-                                                    colorize: #2563eb;
+                                                    colorize: Theme.accent;
                                                 }
                                             }
                                         }
@@ -1086,9 +1126,12 @@ export component AppWindow inherits Window {
             source-lang-index <=> root.source-lang-index;
             target-lang-index <=> root.target-lang-index;
             interface-language-index <=> root.interface-language-index;
+            theme-mode-index <=> root.theme-mode-index;
             active-models-text: root.active-models-text;
-            status-text: root.settings-status-text;
+            app-version: root.app-version;
+            status-text <=> root.settings-status-text;
             status-is-error: root.settings-status-is-error;
+            is-scanning-devices: root.is-scanning-devices;
             overlay-open <=> root.overlay-open;
             gloss-enabled <=> root.gloss-enabled;
             is-recording: root.is-recording;
@@ -1098,6 +1141,7 @@ export component AppWindow inherits Window {
             noise-canceling-enabled <=> root.noise-canceling-enabled;
 
             interface-language-changed(index) => { root.interface-language-changed(index); }
+            theme-mode-changed(index) => { root.theme-mode-changed(index); }
 
             back-clicked => {
                 root.settings-page-open = false;
@@ -1109,14 +1153,15 @@ export component AppWindow inherits Window {
                 }
             }
             save-clicked => {
-                root.settings-page-open = false;
                 root.settings-status-text = "";
+                root.interface-language-changed(root.interface-language-index);
+                root.theme-mode-changed(root.theme-mode-index);
+                root.settings-status-text = Localization.text("Settings saved successfully.");
                 root.settings-status-is-error = false;
                 if root.mic-check-active {
                     root.mic-check-active = false;
                     root.toggle-mic-check(false);
                 }
-                root.notification-text = Localization.text("Settings saved successfully.");
             }
             devices-changed => { root.devices-changed(); }
             toggle-mic-check(val) => { root.toggle-mic-check(val); }
@@ -1124,6 +1169,7 @@ export component AppWindow inherits Window {
             languages-changed(s, t) => { root.languages-changed(s, t); }
             toggle-overlay => { root.toggle-overlay(); }
             open-models => { root.open-models(); }
+            open-link(url) => { root.open-external-url(url); }
             refresh-devices => { root.refresh-devices(); }
             clear-session => { root.clear-session(); }
         }
@@ -1147,10 +1193,14 @@ export component AppWindow inherits Window {
             caption-range-text: root.history-caption-range-text;
             vtt-mode-index <=> root.history-vtt-mode;
             status-message <=> root.history-status-message;
+            is-fetching: root.history-is-fetching;
 
             back-clicked => { root.histories-page-open = false; }
-            refresh-clicked => { root.open-histories(); }
+            refresh-clicked => { root.refresh-history(); }
             select-session(id) => { root.select-history-session(id); }
+            speaker-clicked(id, label) => {
+                root.history-speaker-badge-clicked(root.history-selected-session-id, id, label);
+            }
             session-page-changed(p) => { root.change-history-session-page(p); }
             caption-page-changed(p) => { root.change-history-caption-page(p); }
             export-vtt(id, mode) => { root.export-history-vtt(id, mode); }
@@ -1175,8 +1225,17 @@ export component AppWindow inherits Window {
             translation-models: root.translation-models;
             speaker-models: root.speaker-models;
             status-message: root.model-status-message;
-            close => { root.model-modal-open = false; }
-            select-model(kind, id) => { root.select-model(kind, id); }
+            draft-speech-model-id <=> root.draft-speech-model-id;
+            draft-translation-model-id <=> root.draft-translation-model-id;
+            draft-speaker-model-id <=> root.draft-speaker-model-id;
+            applying-models <=> root.model-apply-in-progress;
+            close => {
+                root.draft-speech-model-id = "";
+                root.draft-translation-model-id = "";
+                root.draft-speaker-model-id = "";
+                root.model-modal-open = false;
+            }
+            apply-models(speech, translation, speaker) => { root.apply-models(speech, translation, speaker); }
             download-model(kind, id) => { root.download-model(kind, id); }
             add-custom-model(kind, repo, file) => { root.add-custom-model(kind, repo, file); }
         }

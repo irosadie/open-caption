@@ -117,11 +117,38 @@ impl ModelRegistry {
 
     pub fn set_active(&mut self, kind: ModelKind, model_id: &str) -> Result<()> {
         match kind {
-            ModelKind::Speech => self.active.speech = model_id.to_string(),
-            ModelKind::Translation => self.active.translation = model_id.to_string(),
-            ModelKind::Speaker => self.active.speaker = model_id.to_string(),
+            ModelKind::Speech => self.set_active_models(Some(model_id), None, None),
+            ModelKind::Translation => self.set_active_models(None, Some(model_id), None),
+            ModelKind::Speaker => self.set_active_models(None, None, Some(model_id)),
         }
-        self.save_config()
+    }
+
+    pub fn set_active_models(
+        &mut self,
+        speech: Option<&str>,
+        translation: Option<&str>,
+        speaker: Option<&str>,
+    ) -> Result<()> {
+        if speech.is_none() && translation.is_none() && speaker.is_none() {
+            return Ok(());
+        }
+
+        let previous = self.active.clone();
+        if let Some(model_id) = speech {
+            self.active.speech = model_id.to_string();
+        }
+        if let Some(model_id) = translation {
+            self.active.translation = model_id.to_string();
+        }
+        if let Some(model_id) = speaker {
+            self.active.speaker = model_id.to_string();
+        }
+
+        if let Err(err) = self.save_config() {
+            self.active = previous;
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub fn cache_dir(&self) -> &Path {
@@ -473,15 +500,27 @@ impl ModelRegistry {
     }
 
     fn required_files(entry: &ModelCatalogEntry) -> Vec<String> {
-        if entry.id == PARAKEET_MODEL_ID {
-            vec![
+        match entry.id.as_str() {
+            PARAKEET_MODEL_ID => vec![
                 "nemo128.onnx".to_string(),
                 "encoder-model.int8.onnx".to_string(),
                 "decoder_joint-model.int8.onnx".to_string(),
                 "vocab.txt".to_string(),
-            ]
-        } else {
-            entry.filename.iter().cloned().collect()
+            ],
+            "opus-mt-en-id" => vec![
+                "model.bin".to_string(),
+                "config.json".to_string(),
+                "source.spm".to_string(),
+                "target.spm".to_string(),
+                "shared_vocabulary.json".to_string(),
+            ],
+            "m2m100-418m" => vec![
+                "model.bin".to_string(),
+                "config.json".to_string(),
+                "sentencepiece.bpe.model".to_string(),
+                "shared_vocabulary.json".to_string(),
+            ],
+            _ => entry.filename.iter().cloned().collect(),
         }
     }
 

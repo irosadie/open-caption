@@ -1,8 +1,8 @@
-# OpenCaption
+# Open Caption
 
 **Local, real-time live captions and bilingual translation for desktop — powered by on-device AI.**
 
-OpenCaption is a cross-platform native desktop app that runs local speech recognition directly on your computer with built-in noise canceling. Because it captures **system audio** and microphone input at the OS level, it works with **Google Meet, Zoom, Microsoft Teams**, and other meeting tools — as well as **YouTube, podcasts, online courses, movies, and livestreams**.
+Open Caption is a cross-platform native desktop app that runs local speech recognition directly on your computer with built-in noise canceling. Because it captures **system audio** and microphone input at the OS level, it works with **Google Meet, Zoom, Microsoft Teams**, and other meeting tools — as well as **YouTube, podcasts, online courses, movies, and livestreams**.
 
 It supports both **natural full-sentence (free) translation** and **word-by-word interlinear translation** underneath each caption, making it ideal both for following live conversations and for learning a new language.
 
@@ -19,7 +19,7 @@ It supports both **natural full-sentence (free) translation** and **word-by-word
 
 ## Works Everywhere via System Audio
 
-Because OpenCaption listens directly to your computer's system audio and microphone (where supported by OS permissions), you can use it across almost any app or workflow:
+Because Open Caption listens directly to your computer's system audio and microphone (where supported by OS permissions), you can use it across almost any app or workflow:
 
 - **Online meetings & calls:** Google Meet, Zoom, Microsoft Teams, Discord, Slack, Webex, and more.
 - **Media & language learning:** YouTube, podcasts, livestreams, online courses, webinars, audiobooks, and local video players.
@@ -41,13 +41,24 @@ Because speech recognition (and optional offline translation) runs **locally on 
 | **Whisper Large v3 Q5_0** | ~1.08 GB | Maximum multilingual accuracy on capable hardware |
 | **Whisper Medium / Large v3 Turbo F16** | ~1.53–1.62 GB | High-spec machines with ample RAM / GPU acceleration |
 
-**Translation modes:** By default, OpenCaption supports online translation (zero extra download, broad language coverage) together with local glossary/word-by-word lookup. For fully offline local translation, you can build with the optional `ct2-translate` (CTranslate2) feature and download a local translation model in the app.
+**Translation modes:** By default, Open Caption supports online translation (zero extra download, broad language coverage) together with local glossary/word-by-word lookup. For fully offline local translation, you can build with the optional `ct2-translate` (CTranslate2) feature and download a local translation model in the app.
 
 > **Tip:** If captions feel delayed on your machine, switch to a smaller quantized model (such as `Whisper Small` or `Whisper Base`) in the in-app Model Manager, or enable GPU acceleration where supported.
 
 ## Platforms
 
-The native app targets **macOS, Windows, and Linux**. System-audio capture and OS permission requirements vary by platform (for example, Screen & System Audio Recording permission on macOS). AI models are downloaded separately through the in-app Model Manager and are not bundled in this repository.
+The native app targets **macOS 13.4 or newer, Windows, and Linux**. System-audio capture and OS permission requirements vary by platform (for example, Screen & System Audio Recording permission on macOS). AI models are downloaded separately through the in-app Model Manager and are not bundled in this repository.
+
+## Download
+
+Prebuilt desktop releases are available on the [GitHub Releases page](https://github.com/irosadie/open-caption/releases/latest):
+
+- **macOS Apple silicon:** ZIP containing the Open Caption app.
+- **macOS Intel:** ZIP containing the Open Caption app.
+- **Windows x64:** portable ZIP.
+- **Linux x64:** tar.gz with the app binary and ONNX Runtime libraries.
+
+AI models are downloaded in the app after installation. Linux system-audio capture depends on a loopback or monitor input exposed by the audio system. macOS builds are not Developer ID signed or notarized; macOS may ask you to approve the app the first time it opens.
 
 ## Build and Run
 

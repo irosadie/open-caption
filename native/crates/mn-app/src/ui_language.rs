@@ -252,6 +252,12 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
     ("Source", "Sumber"),
     ("Translate to", "Terjemahkan ke"),
     ("Edit speaker label", "Ubah label pembicara"),
+    ("Speaker label updated.", "Label pembicara diperbarui."),
+    ("Speakers merged.", "Pembicara berhasil digabung."),
+    (
+        "Could not load speakers for editing.",
+        "Daftar pembicara tidak dapat dimuat untuk diedit.",
+    ),
     ("Close", "Tutup"),
     ("Speaker name…", "Nama pembicara…"),
     (
@@ -261,31 +267,31 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
     ("Target speaker", "Pembicara tujuan"),
     ("Save", "Simpan"),
     ("Merge", "Gabungkan"),
+    ("Local Model Manager", "Pengelola Model Lokal"),
     (
-        "Local Model Manager (Whisper GGML / ONNX / Translation)",
-        "Pengelola Model Lokal (Whisper GGML / ONNX / Terjemahan)",
+        "Choose models for transcription, translation, and speaker identification.",
+        "Pilih model untuk transkripsi, terjemahan, dan identifikasi pembicara.",
     ),
-    (
-        "Download a recommended model or add a Hugging Face repository to use it directly.",
-        "Unduh model rekomendasi atau tambahkan repositori Hugging Face untuk langsung menggunakannya.",
-    ),
-    ("Speech (Whisper)", "Ucapan (Whisper)"),
     ("Translation", "Terjemahan"),
-    ("Speaker Model (ONNX)", "Model Pembicara (ONNX)"),
+    ("Speakers", "Pembicara"),
+    ("Add a custom model", "Tambah model kustom"),
+    (
+        "Add a custom model for this category",
+        "Tambah model kustom untuk kategori ini",
+    ),
     ("Active", "Aktif"),
-    ("Use", "Gunakan"),
+    ("Select", "Pilih"),
+    ("Selected", "Dipilih"),
+    ("Apply", "Terapkan"),
+    ("Applying…", "Menerapkan…"),
     ("Download", "Unduh"),
     (
-        "Add a Custom Hugging Face Model (for active tab)",
-        "Tambahkan Model Hugging Face Kustom (untuk tab aktif)",
+        "Hugging Face repository (e.g. owner/model)",
+        "Repositori Hugging Face (mis. pemilik/model)",
     ),
     (
-        "Hugging Face repository (e.g. ggerganov/whisper.cpp or file URL)",
-        "Repositori Hugging Face (mis. ggerganov/whisper.cpp atau URL file)",
-    ),
-    (
-        "File name (e.g. ggml-medium-q5_0.bin)",
-        "Nama file (mis. ggml-medium-q5_0.bin)",
+        "Model file (optional for a direct file URL)",
+        "File model (opsional untuk URL file langsung)",
     ),
     ("Add & Download", "Tambah & Unduh"),
     ("Transcript", "Transkrip"),
@@ -323,6 +329,8 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
     ("VTT:", "VTT:"),
     ("Dual", "Dua bahasa"),
     ("Export .vtt", "Ekspor .vtt"),
+    ("Save WebVTT subtitle", "Simpan subtitle WebVTT"),
+    ("WebVTT subtitle", "Subtitle WebVTT"),
     ("Confirm", "Konfirmasi"),
     (
         "No captions are saved for this session.",
@@ -406,6 +414,14 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
         "Select the language used for menus and settings.",
         "Pilih bahasa untuk menu dan pengaturan.",
     ),
+    ("Appearance", "Tampilan"),
+    (
+        "Choose whether the interface follows your system appearance or uses Light or Dark mode.",
+        "Pilih apakah antarmuka mengikuti tampilan sistem atau menggunakan mode Terang atau Gelap.",
+    ),
+    ("System", "Sistem"),
+    ("Light", "Terang"),
+    ("Dark", "Gelap"),
     (
         "Settings saved successfully.",
         "Pengaturan berhasil disimpan.",
@@ -445,8 +461,18 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
         "Daftar perangkat audio diperbarui.",
     ),
     (
+        "Failed to refresh audio devices.",
+        "Gagal memindai perangkat audio.",
+    ),
+    ("History refreshed.", "Riwayat berhasil diperbarui."),
+    ("Scanning audio devices…", "Memindai perangkat audio…"),
+    (
         "Could not save interface language; it will use English on next launch.",
         "Bahasa antarmuka tidak dapat disimpan; aplikasi akan memakai English saat dibuka kembali.",
+    ),
+    (
+        "Could not save appearance preference; it will follow your system appearance on next launch.",
+        "Preferensi tampilan tidak dapat disimpan; aplikasi akan mengikuti tampilan sistem saat dibuka kembali.",
     ),
     ("Session cleared.", "Sesi dibersihkan."),
     (
@@ -462,6 +488,7 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
         "Peredam bising dinonaktifkan.",
     ),
     ("Model active: {model}", "Model aktif: {model}"),
+    ("Model selection applied.", "Pilihan model diterapkan."),
     (
         "Downloading {model} from Hugging Face Hub…",
         "Mengunduh {model} dari Hugging Face Hub…",

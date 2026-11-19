@@ -1,17 +1,103 @@
+import { Palette } from "std-widgets.slint";
+
 export global Theme {
-    out property <color> bg: #ffffff;
-    out property <color> surface: #ffffff;
-    out property <color> surface-alt: #f6f8fb;
-    out property <color> card-border: #dfe2e7;
-    out property <color> divider: #d9dde3;
-    out property <color> text-primary: #101319;
-    out property <color> text-muted: #5e6570;
-    out property <color> accent: #2868e8;
-    out property <color> accent-soft: #e8f1ff;
-    out property <color> accent-id: #2868e8;
-    out property <color> success: #16834a;
-    out property <color> danger: #ef5350;
-    out property <color> warning: #b7791f;
+    out property <string> app-name: "Open Caption";
+    in-out property <bool> dark: false;
+
+    public function apply-appearance(mode-index: int, is-dark: bool) {
+        self.dark = is-dark;
+        if mode-index == 1 {
+            Palette.color-scheme = ColorScheme.light;
+        } else if mode-index == 2 {
+            Palette.color-scheme = ColorScheme.dark;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    // Surfaces & canvas
+    out property <color> bg: dark ? #0f1117 : #ffffff;
+    out property <color> surface: dark ? #161a22 : #ffffff;
+    out property <color> surface-alt: dark ? #1c212c : #f6f8fb;
+    out property <color> surface-subtle: dark ? #141820 : #fbfcfd;
+    out property <color> surface-hover: dark ? #232936 : #f1f5f9;
+    out property <color> surface-active: dark ? #2b3344 : #e2e8f0;
+    out property <color> surface-elevated: dark ? #1b202b : #ffffff;
+    out property <color> popover-bg: dark ? #181d27cc : #ffffffe6;
+    out property <color> backdrop: dark ? #06080d6b : #0f172a33;
+    out property <length> backdrop-blur: 8px;
+    out property <length> popover-blur: 10px;
+    out property <color> shadow: dark ? #00000070 : #0f172a22;
+    out property <color> shadow-strong: dark ? #000000b8 : #0f172a3d;
+    out property <color> shadow-subtle: dark ? #00000050 : #0f172a14;
+
+    // Borders & dividers
+    out property <color> card-border: dark ? #2a3140 : #dfe2e7;
+    out property <color> modal-border: dark ? #ffffff1c : #0f172a1c;
+    out property <color> border-strong: dark ? #3a4356 : #cbd5e1;
+    out property <color> divider: dark ? #232936 : #d9dde3;
+
+    // Typography & icons
+    out property <color> text-primary: dark ? #eef2f8 : #101319;
+    out property <color> text-secondary: dark ? #cbd5e1 : #334155;
+    out property <color> text-muted: dark ? #8f9aa8 : #5e6570;
+    out property <color> icon-muted: dark ? #9aa5b4 : #475569;
+    out property <color> icon-subtle: dark ? #64748b : #94a3b8;
+
+    // Brand accents
+    out property <color> accent: dark ? #5b93ff : #2868e8;
+    out property <color> accent-hover: dark ? #4782f5 : #1d4ed8;
+    out property <color> accent-text: dark ? #7aadff : #1d4ed8;
+    out property <color> accent-soft: dark ? #1b2e4f : #e8f1ff;
+    out property <color> accent-soft-hover: dark ? #233a63 : #dbeafe;
+    out property <color> accent-border: dark ? #2d4a7a : #bfdbfe;
+    out property <color> accent-focus-ring: dark ? #5b93ff38 : #2868e822;
+    out property <color> accent-id: dark ? #6ea2ff : #2868e8;
+    out property <color> on-accent: #ffffff;
+    out property <color> on-accent-muted: #ffffff40;
+
+    // Semantic status
+    out property <color> success: dark ? #34d399 : #16834a;
+    out property <color> success-soft: dark ? #133328 : #dcfce7;
+    out property <color> success-border: dark ? #1f5c43 : #bbf7d0;
+    out property <color> danger: dark ? #f87171 : #dc2626;
+    out property <color> danger-hover: dark ? #ef4444 : #b91c1c;
+    out property <color> danger-soft: dark ? #381a1d : #fef2f2;
+    out property <color> danger-soft-hover: dark ? #4a2226 : #fee2e2;
+    out property <color> danger-border: dark ? #7f2f35 : #fca5a5;
+    out property <color> warning: dark ? #fbbf24 : #b7791f;
+    out property <color> warning-soft: dark ? #382b12 : #fef3c7;
+
+    // Controls, meters & indicators
+    out property <color> control-off: dark ? #374151 : #cbd5e1;
+    out property <color> control-thumb: #ffffff;
+    out property <color> meter-idle: dark ? #272f3d : #e2e8f0;
+    out property <color> meter-unlit: dark ? #3b4557 : #cbd5e1;
+    out property <color> meter-soft: dark ? #38bdf8 : #0ea5e9;
+    out property <color> meter-mid: dark ? #34d399 : #10b981;
+    out property <color> meter-loud: dark ? #fbbf24 : #f59e0b;
+    out property <color> meter-peak: dark ? #f87171 : #ef4444;
+    out property <color> status-idle-dot: dark ? #525d6e : #aeb4bd;
+    out property <float> speaker-pill-transparency: dark ? 0.80 : 0.86;
+
+    // Floating caption overlay HUD
+    out property <color> overlay-bg: dark ? #141821eb : #f9f9faf0;
+    out property <color> overlay-border: dark ? #ffffff1f : #151c2d1f;
+    out property <color> overlay-divider: dark ? #ffffff17 : #151c2d13;
+    out property <color> overlay-handle: dark ? #4b5565 : #aeb2bb;
+    out property <color> overlay-btn-bg: dark ? #232a38cc : #ffffffa6;
+    out property <color> overlay-btn-hover: dark ? #2c3547 : #e7e9ed;
+    out property <color> overlay-btn-selected: dark ? #1e3a66 : #dae9ff;
+    out property <color> overlay-btn-border: dark ? #3a4458 : #c9cbd0;
+    out property <color> overlay-text-primary: dark ? #f1f5f9 : #101627;
+    out property <color> overlay-text-secondary: dark ? #cbd5e1 : #475569;
+    out property <color> overlay-text-muted: dark ? #94a3b8 : #586171;
+    out property <color> overlay-accent: dark ? #6ea2ff : #005ce2;
+    out property <color> overlay-accent-text: dark ? #8ab4ff : #004fbf;
+    out property <color> overlay-icon-muted: dark ? #9aa5b4 : #505866;
+    out property <color> overlay-scrollbar: dark ? #94a3b859 : #64748b66;
+    out property <color> overlay-status-live: dark ? #f87171 : #ed4039;
+    out property <color> overlay-status-idle: dark ? #64748b : #9da4af;
 }
 
 export struct GlossRow {
@@ -64,6 +150,7 @@ export struct HistoryCaptionRow {
     id: int,
     time-range: string,
     duration: string,
+    speaker-id: string,
     speaker-label: string,
     speaker-color: color,
     has-speaker: bool,

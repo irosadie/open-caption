@@ -1,6 +1,7 @@
 mod controller;
 mod platform;
 mod ui_language;
+mod ui_theme;
 
 use anyhow::Result;
 use mn_audio::device::list_all_devices;
@@ -8,7 +9,7 @@ use mn_inference::ModelRegistry;
 use slint::ComponentHandle;
 
 use crate::controller::AppController;
-use crate::platform::default_notes_dir;
+use crate::platform::{apply_app_icon, default_notes_dir};
 
 slint::include_modules!();
 
@@ -121,6 +122,8 @@ fn main() -> Result<()> {
 
     let (controller, event_rx) = AppController::bootstrap()?;
     let ui = AppWindow::new()?;
+    apply_app_icon();
+    let _ = slint::invoke_from_event_loop(apply_app_icon);
     controller.bind_ui(&ui, event_rx);
     ui.run()?;
     Ok(())

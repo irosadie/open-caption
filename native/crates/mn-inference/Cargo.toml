@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = []
+default = ["ct2-translate"]
 ct2-translate = ["dep:ct2rs"]
 
 [dependencies]

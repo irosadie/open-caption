@@ -25,18 +25,26 @@ use mn_inference::{
 };
 use mn_storage::{SqliteHistoryRepository, StorageHandle, StorageWorker};
 use parking_lot::Mutex;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::{
+    ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak,
+    winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::{event::WindowEvent, window::Theme as WinitTheme},
+    },
+};
 use tracing::{error, info, warn};
 
 use crate::platform::{
-    LANGUAGE_CODES, default_config_dir, default_export_dir, default_storage_dir,
-    format_device_label, language_code_at, parse_hex_color, pick_default_primary_index,
-    pick_default_secondary_index, place_caption_overlay,
+    LANGUAGE_CODES, apply_native_window_theme, apply_winit_window_theme, default_config_dir,
+    default_export_dir, default_storage_dir, format_device_label, language_code_at,
+    parse_hex_color, pick_default_primary_index, pick_default_secondary_index,
+    place_caption_overlay, query_os_dark_mode, query_window_system_is_dark,
 };
 use crate::ui_language::{UiLanguage, UiLanguagePreferenceStore, translate_code};
+use crate::ui_theme::{UiThemeMode, UiThemePreferenceStore};
 use crate::{
     AppWindow, CaptionRow, GlossLine, GlossRow, HistoryCaptionRow, Localization, ModelEntryItem,
-    OverlayHudWindow, SessionHistoryItem,
+    OverlayHudWindow, SessionHistoryItem, Theme,
 };
 
 const HISTORY_SESSIONS_PAGE_SIZE: usize = 10;
@@ -84,6 +92,8 @@ struct ControllerData {
     devices: Vec<AudioDeviceDescriptor>,
     secondary_devices: Vec<AudioDeviceDescriptor>,
     merge_target_ids: Vec<String>,
+    merge_target_labels: Vec<String>,
+    editing_speaker_history_session_id: Option<String>,
     latest_live: Option<CaptionItem>,
     banner_width_px: f32,
     primary_is_system: bool,
@@ -95,6 +105,8 @@ struct ControllerData {
     history_session_page: usize,
     history_caption_page: usize,
     ui_language: UiLanguage,
+    ui_theme: UiThemeMode,
+    system_is_dark: Option<bool>,
 }
 
 pub struct AppController {
@@ -107,14 +119,16 @@ pub struct AppController {
     event_tx: Sender<PipelineEvent>,
     data: Arc<Mutex<ControllerData>>,
     ui_language_preferences: UiLanguagePreferenceStore,
+    ui_theme_preferences: UiThemePreferenceStore,
     history_sessions_req_seq: AtomicU64,
     history_captions_req_seq: AtomicU64,
 }
 
 impl AppController {
     pub fn bootstrap() -> Result<(Arc<Self>, Receiver<PipelineEvent>)> {
+        let config_dir = default_config_dir()?;
         let ui_language_preferences =
-            UiLanguagePreferenceStore::new(default_config_dir()?.join("ui-language"));
+            UiLanguagePreferenceStore::new(config_dir.join("ui-language"));
         let ui_language = match ui_language_preferences.load() {
             Ok(language) => language,
             Err(err) => {
@@ -122,6 +136,15 @@ impl AppController {
                 UiLanguage::default()
             }
         };
+        let ui_theme_preferences = UiThemePreferenceStore::new(config_dir.join("ui-theme"));
+        let ui_theme = match ui_theme_preferences.load() {
+            Ok(mode) => mode,
+            Err(err) => {
+                warn!("Failed to load appearance preference: {err}");
+                UiThemeMode::default()
+            }
+        };
+        let system_is_dark = query_os_dark_mode();
 
         let storage_dir = default_storage_dir()?;
         let db_path = storage_dir.join("meeting_notes.db");
@@ -177,6 +200,8 @@ impl AppController {
                 devices: Vec::new(),
                 secondary_devices: Vec::new(),
                 merge_target_ids: Vec::new(),
+                merge_target_labels: Vec::new(),
+                editing_speaker_history_session_id: None,
                 latest_live: None,
                 banner_width_px: DEFAULT_BANNER_WIDTH_PX,
                 primary_is_system: true,
@@ -188,8 +213,11 @@ impl AppController {
                 history_session_page: 1,
                 history_caption_page: 1,
                 ui_language,
+                ui_theme,
+                system_is_dark,
             })),
             ui_language_preferences,
+            ui_theme_preferences,
             history_sessions_req_seq: AtomicU64::new(0),
             history_captions_req_seq: AtomicU64::new(0),
         });
@@ -199,6 +227,15 @@ impl AppController {
 
     fn current_ui_language(&self) -> UiLanguage {
         self.data.lock().ui_language
+    }
+
+    fn current_ui_theme(&self) -> UiThemeMode {
+        self.data.lock().ui_theme
+    }
+
+    fn current_resolved_is_dark(&self) -> bool {
+        let guard = self.data.lock();
+        guard.ui_theme.resolve_is_dark(guard.system_is_dark)
     }
 
     fn localized_text(&self, key: &str) -> String {
@@ -267,6 +304,36 @@ impl AppController {
                 Self::set_overlay_localization_for_window(overlay, language);
             }
         });
+    }
+
+    fn set_main_theme(ui: &AppWindow, mode: UiThemeMode, is_dark: bool) {
+        ui.set_theme_mode_index(mode.index());
+        ui.global::<Theme>()
+            .invoke_apply_appearance(mode.index(), is_dark);
+    }
+
+    fn set_overlay_theme_for_window(ui: &OverlayHudWindow, mode: UiThemeMode, is_dark: bool) {
+        ui.global::<Theme>()
+            .invoke_apply_appearance(mode.index(), is_dark);
+    }
+
+    fn set_overlay_theme(mode: UiThemeMode, is_dark: bool) {
+        OVERLAY_HUD.with(|cell| {
+            if let Some(overlay) = cell.borrow().as_ref() {
+                Self::set_overlay_theme_for_window(overlay, mode, is_dark);
+            }
+        });
+    }
+
+    fn apply_theme_to_windows(
+        &self,
+        ui: &AppWindow,
+        mode: UiThemeMode,
+        system_is_dark: Option<bool>,
+    ) {
+        let is_dark = mode.resolve_is_dark(system_is_dark);
+        Self::set_main_theme(ui, mode, is_dark);
+        Self::set_overlay_theme(mode, is_dark);
     }
 
     fn build_engines_locked(
@@ -357,59 +424,63 @@ impl AppController {
         self.pipeline.set_speaker_embedder(embedder);
     }
 
-    pub fn refresh_devices_on_ui(&self, ui: &AppWindow) {
-        let (prev_primary_id, prev_secondary_id) = {
-            let guard = self.data.lock();
-            if guard.devices.is_empty() {
-                (None, None)
-            } else {
-                let pri = usize::try_from(ui.get_primary_device_index())
-                    .ok()
-                    .and_then(|i| guard.devices.get(i))
-                    .map(|d| d.id.clone());
-                let sec_idx = ui.get_secondary_device_index();
-                let sec = if sec_idx == 0 {
-                    Some(String::new())
-                } else {
-                    usize::try_from(sec_idx)
-                        .ok()
-                        .and_then(|i| i.checked_sub(1))
-                        .and_then(|i| guard.secondary_devices.get(i))
-                        .map(|d| d.id.clone())
-                };
-                (pri, sec)
-            }
-        };
+    fn selected_device_ids(&self, ui: &AppWindow) -> (Option<String>, Option<String>) {
+        let guard = self.data.lock();
+        if guard.devices.is_empty() {
+            return (None, None);
+        }
 
-        let devices = match self.capture.lock().list_devices() {
-            Ok(list) => list,
-            Err(err) => {
-                error!("Gagal membaca device audio: {err}");
-                Vec::new()
-            }
+        let primary = usize::try_from(ui.get_primary_device_index())
+            .ok()
+            .and_then(|i| guard.devices.get(i))
+            .map(|device| device.id.clone());
+        let secondary_index = ui.get_secondary_device_index();
+        let secondary = if secondary_index == 0 {
+            Some(String::new())
+        } else {
+            usize::try_from(secondary_index)
+                .ok()
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| guard.secondary_devices.get(i))
+                .map(|device| device.id.clone())
         };
+        (primary, secondary)
+    }
+
+    fn scan_device_list(&self) -> Result<(Vec<AudioDeviceDescriptor>, bool)> {
+        let devices = self.capture.lock().list_devices()?;
+        Ok((devices, has_system_audio_permission()))
+    }
+
+    fn apply_device_list(
+        &self,
+        ui: &AppWindow,
+        prev_primary_id: Option<String>,
+        prev_secondary_id: Option<String>,
+        devices: Vec<AudioDeviceDescriptor>,
+        sck_ok: bool,
+    ) {
         let secondary_devices: Vec<AudioDeviceDescriptor> = devices
             .iter()
-            .filter(|d| !d.is_system_capture)
+            .filter(|device| !device.is_system_capture)
             .cloned()
             .collect();
-
-        let sck_ok = has_system_audio_permission();
         let default_primary = prev_primary_id
             .as_deref()
-            .and_then(|id| devices.iter().position(|d| d.id == id))
+            .and_then(|id| devices.iter().position(|device| device.id == id))
             .unwrap_or_else(|| pick_default_primary_index(&devices, sck_ok));
         let default_secondary = match prev_secondary_id.as_deref() {
             Some("") => 0,
             Some(id) => secondary_devices
                 .iter()
-                .position(|d| d.id == id)
+                .position(|device| device.id == id)
                 .map(|idx| idx + 1)
                 .unwrap_or_else(|| {
                     pick_default_secondary_index(&devices, &secondary_devices, default_primary)
                 }),
             None => pick_default_secondary_index(&devices, &secondary_devices, default_primary),
         };
+
         {
             let mut guard = self.data.lock();
             guard.devices = devices;
@@ -418,6 +489,72 @@ impl AppController {
         self.refresh_device_labels_for_language(ui, self.current_ui_language());
         ui.set_primary_device_index(default_primary as i32);
         ui.set_secondary_device_index(default_secondary as i32);
+    }
+
+    pub fn refresh_devices_on_ui(&self, ui: &AppWindow) {
+        let (prev_primary_id, prev_secondary_id) = self.selected_device_ids(ui);
+        match self.scan_device_list() {
+            Ok((devices, sck_ok)) => {
+                self.apply_device_list(ui, prev_primary_id, prev_secondary_id, devices, sck_ok);
+            }
+            Err(err) => {
+                error!("Gagal membaca device audio: {err}");
+                self.apply_device_list(
+                    ui,
+                    prev_primary_id,
+                    prev_secondary_id,
+                    Vec::new(),
+                    has_system_audio_permission(),
+                );
+            }
+        }
+    }
+
+    fn start_device_scan(self: &Arc<Self>, ui_weak: Weak<AppWindow>) {
+        let Some(ui) = ui_weak.upgrade() else { return };
+        if ui.get_is_scanning_devices() {
+            return;
+        }
+
+        ui.set_is_scanning_devices(true);
+        self.set_settings_status(
+            &ui,
+            self.localized_text("Scanning audio devices…"),
+            false,
+        );
+        let (prev_primary_id, prev_secondary_id) = self.selected_device_ids(&ui);
+        let ctrl = Arc::clone(self);
+        thread::spawn(move || {
+            let scan_result = ctrl.scan_device_list();
+            let ctrl_ui = Arc::clone(&ctrl);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                ui.set_is_scanning_devices(false);
+
+                match scan_result {
+                    Ok((devices, sck_ok)) => {
+                        ctrl_ui.apply_device_list(
+                            &ui,
+                            prev_primary_id,
+                            prev_secondary_id,
+                            devices,
+                            sck_ok,
+                        );
+                        if ui.get_settings_page_open() {
+                            let message = ctrl_ui.localized_text("Audio device list refreshed.");
+                            ctrl_ui.set_settings_status(&ui, message, false);
+                        }
+                    }
+                    Err(err) => {
+                        error!("Gagal membaca device audio: {err}");
+                        if ui.get_settings_page_open() {
+                            let message = ctrl_ui.localized_text("Failed to refresh audio devices.");
+                            ctrl_ui.set_settings_status(&ui, message, true);
+                        }
+                    }
+                }
+            });
+        });
     }
 
     pub fn sync_catalog_to_ui(&self, ui: &AppWindow) {
@@ -449,15 +586,107 @@ impl AppController {
     }
 
     pub fn bind_ui(self: &Arc<Self>, ui: &AppWindow, event_rx: Receiver<PipelineEvent>) {
+        ui.set_app_version(SharedString::from(concat!("v", env!("CARGO_PKG_VERSION"))));
         let current_language = self.current_ui_language();
         Self::set_main_localization(ui, current_language);
         ui.set_interface_language_index(current_language.index());
+
+        let (current_theme, initial_system_dark) = {
+            let guard = self.data.lock();
+            (guard.ui_theme, guard.system_is_dark)
+        };
+        self.apply_theme_to_windows(ui, current_theme, initial_system_dark);
+
         self.refresh_devices_on_ui(ui);
         self.sync_catalog_to_ui(ui);
         ui.set_active_models_text(SharedString::from(self.active_summary_text()));
 
         let ui_weak = ui.as_weak();
         self.spawn_event_pump(ui_weak.clone(), event_rx);
+
+        // Live OS theme change tracking (active only in System mode so manual overrides ignore OS/synthetic events)
+        {
+            let ctrl = Arc::clone(self);
+            let ui_w = ui_weak.clone();
+            ui.window().on_winit_window_event(move |_window, event| {
+                if let WindowEvent::ThemeChanged(winit_theme) = event {
+                    let mode = ctrl.current_ui_theme();
+                    let winit_is_dark = *winit_theme == WinitTheme::Dark;
+                    if let Some(resolved_dark) = should_apply_os_theme_event(mode, winit_is_dark) {
+                        ctrl.data.lock().system_is_dark = Some(resolved_dark);
+                        if let Some(win) = ui_w.upgrade() {
+                            ctrl.apply_theme_to_windows(&win, mode, Some(resolved_dark));
+                        }
+                    }
+                }
+                EventResult::Propagate
+            });
+        }
+
+        // Sync native window chrome (e.g., macOS title bar) as soon as the winit window is realized
+        {
+            let ctrl = Arc::clone(self);
+            let ui_w = ui_weak.clone();
+            let _ = slint::spawn_local(async move {
+                let Some(win) = ui_w.upgrade() else {
+                    return;
+                };
+                if let Ok(native) = win.window().winit_window().await {
+                    let mode = ctrl.current_ui_theme();
+                    apply_winit_window_theme(&native, mode);
+                    if mode == UiThemeMode::System {
+                        let os_dark = native
+                            .theme()
+                            .map(|theme| theme == WinitTheme::Dark)
+                            .or_else(query_os_dark_mode);
+                        ctrl.data.lock().system_is_dark = os_dark;
+                        ctrl.apply_theme_to_windows(&win, mode, os_dark);
+                    }
+                }
+            });
+        }
+
+        // Appearance / Theme mode
+        {
+            let ctrl = Arc::clone(self);
+            let ui_w = ui_weak.clone();
+            ui.on_theme_mode_changed(move |index| {
+                let mode = UiThemeMode::from_index(index);
+                let language = ctrl.current_ui_language();
+                let save_result = ctrl.ui_theme_preferences.save(mode);
+
+                if let Some(win) = ui_w.upgrade() {
+                    apply_native_window_theme(win.window(), mode);
+                    let system_dark = if mode == UiThemeMode::System {
+                        let detected = query_window_system_is_dark(win.window());
+                        let mut guard = ctrl.data.lock();
+                        guard.ui_theme = mode;
+                        guard.system_is_dark = detected;
+                        detected
+                    } else {
+                        let mut guard = ctrl.data.lock();
+                        guard.ui_theme = mode;
+                        guard.system_is_dark
+                    };
+                    ctrl.apply_theme_to_windows(&win, mode, system_dark);
+
+                    if let Err(err) = save_result {
+                        warn!("Failed to save appearance preference: {err}");
+                        let msg = language
+                            .text("Could not save appearance preference; it will follow your system appearance on next launch.")
+                            .into_owned();
+                        win.set_notification_text(SharedString::from(msg.as_str()));
+                        ctrl.set_settings_status(&win, msg, true);
+                    } else {
+                        let msg = language.text("Settings saved successfully.").into_owned();
+                        win.set_notification_text(SharedString::from(msg.as_str()));
+                        ctrl.set_settings_status(&win, msg, false);
+                    }
+                } else {
+                    ctrl.data.lock().ui_theme = mode;
+                }
+            });
+        }
 
         // Interface language
         {
@@ -590,16 +819,15 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let ui_w = ui_weak.clone();
             ui.on_refresh_devices(move || {
-                if let Some(win) = ui_w.upgrade() {
-                    ctrl.refresh_devices_on_ui(&win);
-                    let refreshed = ctrl.localized_text("Audio device list refreshed.");
-                    win.set_notification_text(SharedString::from(refreshed.as_str()));
-                    if win.get_settings_page_open() {
-                        ctrl.set_settings_status(&win, refreshed, false);
-                    }
-                }
+                ctrl.start_device_scan(ui_w.clone());
             });
         }
+
+        ui.on_open_external_url(move |url| {
+            if let Err(err) = webbrowser::open(url.as_str()) {
+                warn!("Failed to open external URL: {err}");
+            }
+        });
 
         // Devices Changed (inline sub-header or Settings)
         {
@@ -655,32 +883,62 @@ impl AppController {
             });
         }
 
-        // Select Model
+        // Apply Model Selection
         {
             let ctrl = Arc::clone(self);
             let ui_w = ui_weak.clone();
-            ui.on_select_model(move |kind_str, id_str| {
-                let Some(kind) = parse_model_kind(&kind_str) else {
-                    return;
-                };
-                if let Err(err) = ctrl.registry.lock().set_active(kind, &id_str) {
+            ui.on_apply_models(move |speech_id, translation_id, speaker_id| {
+                let speech_id = (!speech_id.is_empty()).then(|| speech_id.to_string());
+                let translation_id = (!translation_id.is_empty()).then(|| translation_id.to_string());
+                let speaker_id = (!speaker_id.is_empty()).then(|| speaker_id.to_string());
+                if speech_id.is_none() && translation_id.is_none() && speaker_id.is_none() {
                     if let Some(win) = ui_w.upgrade() {
-                        win.set_model_status_message(SharedString::from(
-                            ctrl.localized_format("Error: {error}", &[("error", &err.to_string())]),
-                        ));
+                        win.set_model_apply_in_progress(false);
                     }
                     return;
                 }
-                ctrl.reload_engines_into_pipeline();
                 if let Some(win) = ui_w.upgrade() {
-                    ctrl.sync_catalog_to_ui(&win);
-                    win.set_model_status_message(SharedString::from(
-                        ctrl.localized_format(
-                            "Model active: {model}",
-                            &[("model", id_str.as_str())],
-                        ),
-                    ));
+                    win.set_model_status_message(SharedString::from(""));
                 }
+
+                let ctrl_bg = Arc::clone(&ctrl);
+                let ui_bg = ui_w.clone();
+                thread::spawn(move || {
+                    let result = ctrl_bg.registry.lock().set_active_models(
+                        speech_id.as_deref(),
+                        translation_id.as_deref(),
+                        speaker_id.as_deref(),
+                    );
+                    if let Err(err) = result {
+                        let error = err.to_string();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = ui_bg.upgrade() {
+                                win.set_model_apply_in_progress(false);
+                                win.set_model_status_message(SharedString::from(
+                                    ctrl_bg.localized_format(
+                                        "Error: {error}",
+                                        &[("error", error.as_str())],
+                                    ),
+                                ));
+                            }
+                        });
+                        return;
+                    }
+
+                    ctrl_bg.reload_engines_into_pipeline();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = ui_bg.upgrade() {
+                            ctrl_bg.sync_catalog_to_ui(&win);
+                            win.set_draft_speech_model_id(SharedString::from(""));
+                            win.set_draft_translation_model_id(SharedString::from(""));
+                            win.set_draft_speaker_model_id(SharedString::from(""));
+                            win.set_model_apply_in_progress(false);
+                            win.set_model_status_message(SharedString::from(
+                                ctrl_bg.localized_text("Model selection applied."),
+                            ));
+                        }
+                    });
+                });
             });
         }
 
@@ -689,7 +947,7 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let ui_w = ui_weak.clone();
             ui.on_download_model(move |kind_str, id_str| {
-                let Some(kind) = parse_model_kind(&kind_str) else {
+                let Some(_kind) = parse_model_kind(&kind_str) else {
                     return;
                 };
                 let id_owned = id_str.to_string();
@@ -715,8 +973,6 @@ impl AppController {
                     };
                     match res {
                         Ok(path) => {
-                            let _ = ctrl_bg.registry.lock().set_active(kind, &id_owned);
-                            ctrl_bg.reload_engines_into_pipeline();
                             let model = id_owned.clone();
                             let path = path.display().to_string();
                             let _ = slint::invoke_from_event_loop(move || {
@@ -800,8 +1056,6 @@ impl AppController {
                     };
                     match res {
                         Ok(path) => {
-                            let _ = ctrl_bg.registry.lock().set_active(kind, &custom_id);
-                            ctrl_bg.reload_engines_into_pipeline();
                             let model = custom_id.clone();
                             let path = path.display().to_string();
                             let _ = slint::invoke_from_event_loop(move || {
@@ -848,13 +1102,70 @@ impl AppController {
                     .collect();
 
                 let target_ids: Vec<String> = speakers.iter().map(|s| s.id.clone()).collect();
-                let target_labels: Vec<SharedString> = speakers
+                let merge_target_labels: Vec<String> = speakers
                     .iter()
-                    .map(|s| SharedString::from(s.label.as_str()))
+                    .map(|s| s.label.clone())
+                    .collect();
+                let target_labels: Vec<SharedString> = merge_target_labels
+                    .iter()
+                    .map(|label| SharedString::from(label.as_str()))
                     .collect();
 
-                ctrl.data.lock().merge_target_ids = target_ids;
+                {
+                    let mut guard = ctrl.data.lock();
+                    guard.merge_target_ids = target_ids;
+                    guard.merge_target_labels = merge_target_labels;
+                    guard.editing_speaker_history_session_id = None;
+                }
                 win.set_editing_speaker_id(speaker_id);
+                win.set_editing_speaker_label(speaker_label);
+                win.set_merge_target_labels(ModelRc::from(Rc::new(VecModel::from(target_labels))));
+                win.set_merge_target_index(0);
+                win.set_speaker_dialog_open(true);
+            });
+        }
+
+        // History Speaker Badge Clicked -> open rename/merge modal scoped to that saved session
+        {
+            let ctrl = Arc::clone(self);
+            let ui_w = ui_weak.clone();
+            ui.on_history_speaker_badge_clicked(move |session_id, speaker_id, speaker_label| {
+                let Some(win) = ui_w.upgrade() else { return };
+                let session_id = session_id.to_string();
+                let speaker_id = speaker_id.to_string();
+                if session_id.is_empty() || speaker_id.is_empty() {
+                    return;
+                }
+
+                let speakers = match ctrl.repository.list_session_speakers(&session_id) {
+                    Ok(speakers) => speakers
+                        .into_iter()
+                        .filter(|(id, _)| id != &speaker_id)
+                        .collect::<Vec<_>>(),
+                    Err(err) => {
+                        error!("Failed to load speakers for history session {session_id}: {err}");
+                        win.set_history_status_message(SharedString::from(
+                            ctrl.localized_text("Could not load speakers for editing."),
+                        ));
+                        return;
+                    }
+                };
+
+                let target_ids: Vec<String> = speakers.iter().map(|(id, _)| id.clone()).collect();
+                let merge_target_labels: Vec<String> =
+                    speakers.iter().map(|(_, label)| label.clone()).collect();
+                let target_labels: Vec<SharedString> = merge_target_labels
+                    .iter()
+                    .map(|label| SharedString::from(label.as_str()))
+                    .collect();
+
+                {
+                    let mut guard = ctrl.data.lock();
+                    guard.merge_target_ids = target_ids;
+                    guard.merge_target_labels = merge_target_labels;
+                    guard.editing_speaker_history_session_id = Some(session_id);
+                }
+                win.set_editing_speaker_id(SharedString::from(speaker_id));
                 win.set_editing_speaker_label(speaker_label);
                 win.set_merge_target_labels(ModelRc::from(Rc::new(VecModel::from(target_labels))));
                 win.set_merge_target_index(0);
@@ -867,12 +1178,30 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let ui_w = ui_weak.clone();
             ui.on_save_speaker_rename(move |speaker_id, new_label| {
-                let _ = ctrl.pipeline.rename_speaker(&speaker_id, &new_label);
-                let session_id = ctrl.data.lock().current_session_id.clone();
+                let (history_session_id, current_session_id, history_page) = {
+                    let mut guard = ctrl.data.lock();
+                    (
+                        guard.editing_speaker_history_session_id.take(),
+                        guard.current_session_id.clone(),
+                        guard.history_caption_page,
+                    )
+                };
+                let session_id = history_session_id
+                    .as_deref()
+                    .unwrap_or(current_session_id.as_str());
+                if history_session_id.is_none() {
+                    let _ = ctrl.pipeline.rename_speaker(&speaker_id, &new_label);
+                }
                 ctrl.storage_handle
-                    .rename_speaker(&session_id, &speaker_id, &new_label);
+                    .rename_speaker(session_id, &speaker_id, &new_label);
                 if let Some(win) = ui_w.upgrade() {
                     win.set_speaker_dialog_open(false);
+                    if let Some(session_id) = history_session_id {
+                        win.set_history_status_message(SharedString::from(
+                            ctrl.localized_text("Speaker label updated."),
+                        ));
+                        ctrl.load_history_captions(ui_w.clone(), session_id, history_page);
+                    }
                 }
             });
         }
@@ -882,32 +1211,47 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let ui_w = ui_weak.clone();
             ui.on_merge_speaker(move |source_id, target_idx| {
-                let (target_id, target_label) = {
-                    let guard = ctrl.data.lock();
-                    let tid = usize::try_from(target_idx)
-                        .ok()
-                        .and_then(|i| guard.merge_target_ids.get(i).cloned());
-                    let tlabel = tid
-                        .as_ref()
-                        .and_then(|id| {
-                            ctrl.pipeline
-                                .list_speakers()
-                                .into_iter()
-                                .find(|s| &s.id == id)
-                                .map(|s| s.label)
-                        })
+                let (target_id, target_label, history_session_id, current_session_id, history_page) = {
+                    let mut guard = ctrl.data.lock();
+                    let target_idx = usize::try_from(target_idx).ok();
+                    let target_id = target_idx
+                        .and_then(|index| guard.merge_target_ids.get(index).cloned());
+                    let target_label = target_idx
+                        .and_then(|index| guard.merge_target_labels.get(index).cloned())
                         .unwrap_or_else(|| "Speaker".to_string());
-                    (tid, tlabel)
+                    let history_session_id = guard.editing_speaker_history_session_id.take();
+                    (
+                        target_id,
+                        target_label,
+                        history_session_id,
+                        guard.current_session_id.clone(),
+                        guard.history_caption_page,
+                    )
                 };
-                if let Some(tid) = target_id {
-                    let _ = ctrl.pipeline.merge_speakers(&source_id, &tid);
-                    let session_id = ctrl.data.lock().current_session_id.clone();
-                    ctrl.storage_handle.merge_speakers(
-                        &session_id,
-                        &source_id,
-                        &tid,
-                        &target_label,
-                    );
+
+                if let Some(target_id) = target_id {
+                    if let Some(session_id) = history_session_id {
+                        ctrl.storage_handle.merge_speakers(
+                            &session_id,
+                            &source_id,
+                            &target_id,
+                            &target_label,
+                        );
+                        if let Some(win) = ui_w.upgrade() {
+                            win.set_history_status_message(SharedString::from(
+                                ctrl.localized_text("Speakers merged."),
+                            ));
+                            ctrl.load_history_captions(ui_w.clone(), session_id, history_page);
+                        }
+                    } else {
+                        let _ = ctrl.pipeline.merge_speakers(&source_id, &target_id);
+                        ctrl.storage_handle.merge_speakers(
+                            &current_session_id,
+                            &source_id,
+                            &target_id,
+                            &target_label,
+                        );
+                    }
                 }
                 if let Some(win) = ui_w.upgrade() {
                     win.set_speaker_dialog_open(false);
@@ -962,7 +1306,19 @@ impl AppController {
                 if let Some(win) = ui_w.upgrade() {
                     win.set_history_status_message(SharedString::from(""));
                 }
-                ctrl.load_history_sessions(ui_w.clone(), 1);
+                ctrl.load_history_sessions(ui_w.clone(), 1, false);
+            });
+        }
+
+        // Refresh History
+        {
+            let ctrl = Arc::clone(self);
+            let ui_w = ui_weak.clone();
+            ui.on_refresh_history(move || {
+                if let Some(win) = ui_w.upgrade() {
+                    win.set_history_status_message(SharedString::from(""));
+                }
+                ctrl.load_history_sessions(ui_w.clone(), 1, true);
             });
         }
 
@@ -983,7 +1339,7 @@ impl AppController {
             let ctrl = Arc::clone(self);
             let ui_w = ui_weak.clone();
             ui.on_change_history_session_page(move |new_page| {
-                ctrl.load_history_sessions(ui_w.clone(), new_page.max(1) as usize);
+                ctrl.load_history_sessions(ui_w.clone(), new_page.max(1) as usize, false);
             });
         }
 
@@ -1435,6 +1791,11 @@ impl AppController {
 
         let result = OVERLAY_HUD.with(|cell| -> Result<()> {
             if let Some(overlay) = cell.borrow().as_ref() {
+                Self::set_overlay_theme_for_window(
+                    overlay,
+                    self.current_ui_theme(),
+                    self.current_resolved_is_dark(),
+                );
                 overlay.show()?;
                 #[cfg(target_os = "macos")]
                 Self::apply_overlay_pin(overlay, overlay.get_pinned());
@@ -1443,6 +1804,11 @@ impl AppController {
 
             let overlay = OverlayHudWindow::new()?;
             Self::set_overlay_localization_for_window(&overlay, self.current_ui_language());
+            Self::set_overlay_theme_for_window(
+                &overlay,
+                self.current_ui_theme(),
+                self.current_resolved_is_dark(),
+            );
             let codes: Vec<SharedString> = LANGUAGE_CODES
                 .iter()
                 .map(|code| SharedString::from(code.to_ascii_uppercase()))
@@ -1935,7 +2301,15 @@ impl AppController {
         }
     }
 
-    fn load_history_sessions(self: &Arc<Self>, ui_weak: Weak<AppWindow>, requested_page: usize) {
+    fn load_history_sessions(
+        self: &Arc<Self>,
+        ui_weak: Weak<AppWindow>,
+        requested_page: usize,
+        notify_on_success: bool,
+    ) {
+        if let Some(win) = ui_weak.upgrade() {
+            win.set_history_is_fetching(true);
+        }
         let req_seq = self
             .history_sessions_req_seq
             .fetch_add(1, Ordering::AcqRel)
@@ -1951,8 +2325,13 @@ impl AppController {
                         "Failed to count sessions: {error}",
                         &[("error", &err.to_string())],
                     );
+                    let ctrl_ui = Arc::clone(&ctrl);
                     let _ = slint::invoke_from_event_loop(move || {
+                        if req_seq != ctrl_ui.history_sessions_req_seq.load(Ordering::Acquire) {
+                            return;
+                        }
                         if let Some(win) = ui_weak.upgrade() {
+                            win.set_history_is_fetching(false);
                             win.set_history_status_message(SharedString::from(msg));
                         }
                     });
@@ -1974,8 +2353,13 @@ impl AppController {
                         "Failed to load session history: {error}",
                         &[("error", &err.to_string())],
                     );
+                    let ctrl_ui = Arc::clone(&ctrl);
                     let _ = slint::invoke_from_event_loop(move || {
+                        if req_seq != ctrl_ui.history_sessions_req_seq.load(Ordering::Acquire) {
+                            return;
+                        }
                         if let Some(win) = ui_weak.upgrade() {
+                            win.set_history_is_fetching(false);
                             win.set_history_status_message(SharedString::from(msg));
                         }
                     });
@@ -1993,6 +2377,12 @@ impl AppController {
                     return;
                 }
                 let Some(win) = ui_weak.upgrade() else { return };
+                win.set_history_is_fetching(false);
+                if notify_on_success {
+                    win.set_history_status_message(SharedString::from(
+                        ctrl_ui.localized_text("History refreshed."),
+                    ));
+                }
 
                 let rows: Vec<SessionHistoryItem> = summaries
                     .iter()
@@ -2062,6 +2452,7 @@ impl AppController {
             + 1;
         let ctrl = Arc::clone(self);
         thread::spawn(move || {
+            ctrl.storage_handle.flush_sync();
             let session = match ctrl.repository.get_session(&session_id) {
                 Ok(Some(s)) => s,
                 Ok(None) => {
@@ -2165,6 +2556,9 @@ impl AppController {
                                 "{:.1}s",
                                 (seg.duration_ms.max(0) as f64) / 1000.0
                             )),
+                            speaker_id: SharedString::from(
+                                seg.speaker_id.as_deref().unwrap_or(""),
+                            ),
                             speaker_label: SharedString::from(
                                 seg.speaker_label.as_deref().unwrap_or(""),
                             ),
@@ -2242,39 +2636,73 @@ impl AppController {
         if session_id.is_empty() {
             return;
         }
+
+        let Some(win) = ui_weak.upgrade() else {
+            return;
+        };
+        let selected_title = win.get_history_selected_title().to_string();
+        let session_title = if selected_title.trim().is_empty() {
+            "meeting".to_string()
+        } else {
+            selected_title
+        };
+        let filename = format!(
+            "{}_{}.vtt",
+            sanitize_filename(&session_title),
+            chrono::Local::now().format("%Y%m%d_%H%M%S")
+        );
+        let dialog_title = self.localized_text("Save WebVTT subtitle");
+        let filter_label = self.localized_text("WebVTT subtitle");
+        let export_dir = default_export_dir().ok();
+
         let ctrl = Arc::clone(self);
-        thread::spawn(move || {
-            ctrl.storage_handle.flush_sync();
-
-            let mode = match mode_idx {
-                1 => VttSubtitleMode::SourceOnly,
-                2 => VttSubtitleMode::TargetOnly,
-                _ => VttSubtitleMode::DualBilingual,
+        let _ = slint::spawn_local(async move {
+            let Some(win) = ui_weak.upgrade() else {
+                return;
             };
+            let native_window = win.window().winit_window().await.ok();
 
-            let session_title = ctrl
-                .repository
-                .get_session(&session_id)
-                .ok()
-                .flatten()
-                .map(|s| s.title)
-                .unwrap_or_else(|| "meeting".to_string());
+            let mut dialog = rfd::AsyncFileDialog::new()
+                .set_title(dialog_title)
+                .set_file_name(filename)
+                .add_filter(filter_label, &["vtt"]);
+            if let Some(native_window) = native_window.as_ref() {
+                dialog = dialog.set_parent(native_window);
+            }
+            if let Some(export_dir) = export_dir {
+                dialog = dialog.set_directory(export_dir);
+            }
 
-            let vtt_opts = VttExportOptions {
-                mode,
-                include_speaker: true,
-                title: Some(session_title.clone()),
+            let Some(selected_file) = dialog.save_file().await else {
+                return;
             };
+            let mut out_path = selected_file.path().to_path_buf();
+            if !out_path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("vtt"))
+            {
+                out_path.set_extension("vtt");
+            }
 
-            let (status_msg, notify) = match ctrl.repository.export_vtt(&session_id, &vtt_opts) {
-                Ok(vtt_content) => match default_export_dir() {
-                    Ok(export_dir) => {
-                        let slug = sanitize_filename(&session_title);
-                        let filename = format!(
-                            "{slug}_{}.vtt",
-                            chrono::Local::now().format("%Y%m%d_%H%M%S")
-                        );
-                        let out_path = export_dir.join(filename);
+            let ui_weak = ui_weak.clone();
+            thread::spawn(move || {
+                ctrl.storage_handle.flush_sync();
+
+                let mode = match mode_idx {
+                    1 => VttSubtitleMode::SourceOnly,
+                    2 => VttSubtitleMode::TargetOnly,
+                    _ => VttSubtitleMode::DualBilingual,
+                };
+
+                let vtt_opts = VttExportOptions {
+                    mode,
+                    include_speaker: true,
+                    title: Some(session_title),
+                };
+
+                let (status_msg, notify) = match ctrl.repository.export_vtt(&session_id, &vtt_opts) {
+                    Ok(vtt_content) => {
                         if let Err(e) = std::fs::write(&out_path, vtt_content) {
                             (
                                 ctrl.localized_format(
@@ -2293,30 +2721,23 @@ impl AppController {
                             )
                         }
                     }
-                    Err(e) => (
+                    Err(err) => (
                         ctrl.localized_format(
-                            "Failed to prepare export folder: {error}",
-                            &[("error", &e.to_string())],
+                            "VTT export failed: {error}",
+                            &[("error", &err.to_string())],
                         ),
                         false,
                     ),
-                },
-                Err(err) => (
-                    ctrl.localized_format(
-                        "VTT export failed: {error}",
-                        &[("error", &err.to_string())],
-                    ),
-                    false,
-                ),
-            };
+                };
 
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(win) = ui_weak.upgrade() {
-                    win.set_history_status_message(SharedString::from(status_msg.as_str()));
-                    if notify {
-                        win.set_notification_text(SharedString::from(status_msg));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = ui_weak.upgrade() {
+                        win.set_history_status_message(SharedString::from(status_msg.as_str()));
+                        if notify {
+                            win.set_notification_text(SharedString::from(status_msg));
+                        }
                     }
-                }
+                });
             });
         });
     }
@@ -2363,7 +2784,7 @@ impl AppController {
                 if let Some(win) = ui_weak.upgrade() {
                     win.set_history_status_message(SharedString::from(status_msg));
                 }
-                ctrl_ui.load_history_sessions(ui_weak, current_page);
+                ctrl_ui.load_history_sessions(ui_weak, current_page, false);
             });
         });
     }
@@ -2420,7 +2841,7 @@ impl AppController {
                 if let Some(win) = ui_weak.upgrade() {
                     win.set_history_status_message(SharedString::from(status_msg));
                 }
-                ctrl_ui.load_history_sessions(ui_weak, current_page);
+                ctrl_ui.load_history_sessions(ui_weak, current_page, false);
             });
         });
     }
@@ -2697,6 +3118,10 @@ fn prepend_capped_timeline_row<T: Clone + 'static>(
     }
 }
 
+fn should_apply_os_theme_event(mode: UiThemeMode, winit_is_dark: bool) -> Option<bool> {
+    (mode == UiThemeMode::System).then_some(winit_is_dark)
+}
+
 #[cfg(test)]
 mod tests {
     use mn_core::domain::{
@@ -2705,12 +3130,23 @@ mod tests {
     use slint::{Model, VecModel};
 
     use crate::ui_language::UiLanguage;
+    use crate::ui_theme::UiThemeMode;
 
     use super::{
         format_duration_ms, format_ms_short, format_page_range, merge_live_caption,
-        prepend_capped_timeline_row, rms_to_meter, sanitize_filename, smooth_level,
-        wrap_gloss_lines,
+        prepend_capped_timeline_row, rms_to_meter, sanitize_filename, should_apply_os_theme_event,
+        smooth_level, wrap_gloss_lines,
     };
+
+    #[test]
+    fn os_theme_events_apply_only_in_system_mode() {
+        assert_eq!(should_apply_os_theme_event(UiThemeMode::System, true), Some(true));
+        assert_eq!(should_apply_os_theme_event(UiThemeMode::System, false), Some(false));
+        assert_eq!(should_apply_os_theme_event(UiThemeMode::Light, true), None);
+        assert_eq!(should_apply_os_theme_event(UiThemeMode::Light, false), None);
+        assert_eq!(should_apply_os_theme_event(UiThemeMode::Dark, true), None);
+        assert_eq!(should_apply_os_theme_event(UiThemeMode::Dark, false), None);
+    }
 
     fn sample_caption(
         id: u64,

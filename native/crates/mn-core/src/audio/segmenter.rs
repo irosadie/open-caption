@@ -25,11 +25,11 @@ impl Default for SegmenterConfig {
     fn default() -> Self {
         Self {
             energy_threshold: 0.005,
-            silence_samples: (0.55 * SAMPLE_RATE as f64) as usize,
+            silence_samples: (0.42 * SAMPLE_RATE as f64) as usize,
             minimum_samples: (0.24 * SAMPLE_RATE as f64) as usize,
-            maximum_samples: 10 * SAMPLE_RATE,
-            first_partial_samples: (0.60 * SAMPLE_RATE as f64) as usize,
-            partial_samples: (0.90 * SAMPLE_RATE as f64) as usize,
+            maximum_samples: 6 * SAMPLE_RATE,
+            first_partial_samples: (0.45 * SAMPLE_RATE as f64) as usize,
+            partial_samples: (0.65 * SAMPLE_RATE as f64) as usize,
             vad_onset_threshold: 0.35,
         }
     }
@@ -323,8 +323,10 @@ impl DualAudioSegmenter {
         let silence = end.saturating_sub(ch.speech_end);
         let duration = end.saturating_sub(speech_start);
         let at_limit = duration >= self.config.maximum_samples
-            || (duration >= (self.config.maximum_samples * 85) / 100
-                && silence >= (0.12 * SAMPLE_RATE as f64) as usize);
+            || (duration >= (self.config.maximum_samples * 55) / 100
+                && silence >= (0.18 * SAMPLE_RATE as f64) as usize)
+            || (duration >= (self.config.maximum_samples * 75) / 100
+                && silence >= (0.10 * SAMPLE_RATE as f64) as usize);
 
         if silence >= self.config.silence_samples || at_limit {
             if let Some(slice) = ch.build_slice(true) {

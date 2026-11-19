@@ -1,4 +1,4 @@
-import { GlossLine } from "../theme.slint";
+import { GlossLine, Theme } from "../theme.slint";
 import { Localization } from "../localization.slint";
 import { LanguagePair } from "language_pair.slint";
 
@@ -19,8 +19,8 @@ component HudButton inherits Rectangle {
     height: 28px;
     border-radius: root.outlined ? 14px : 7px;
     border-width: root.outlined || keyboard.has-focus ? 1px : 0px;
-    border-color: keyboard.has-focus ? #005ce2 : #c9cbd0;
-    background: root.selected ? #dae9ff : pointer.has-hover ? #e7e9ed : root.outlined ? #ffffffa6 : transparent;
+    border-color: keyboard.has-focus ? Theme.overlay-accent : Theme.overlay-btn-border;
+    background: root.selected ? Theme.overlay-btn-selected : pointer.has-hover ? Theme.overlay-btn-hover : root.outlined ? Theme.overlay-btn-bg : transparent;
     forward-focus: keyboard;
 
     accessible-role: button;
@@ -42,7 +42,7 @@ component HudButton inherits Rectangle {
     button-text := Text {
         visible: !root.icon-only && !root.show-language-pair;
         text: root.label;
-        color: root.selected ? #004fbf : #151c2d;
+        color: root.selected ? Theme.overlay-accent-text : Theme.overlay-text-primary;
         font-size: 13px;
         font-weight: 600;
         horizontal-alignment: center;
@@ -55,7 +55,7 @@ component HudButton inherits Rectangle {
         alignment: LayoutAlignment.center;
         source: root.source-language;
         target: root.target-language;
-        foreground: root.selected ? #004fbf : #151c2d;
+        foreground: root.selected ? Theme.overlay-accent-text : Theme.overlay-text-primary;
         font-size: 13px;
         font-weight: 600;
         arrow-size: 12px;
@@ -68,7 +68,7 @@ component HudButton inherits Rectangle {
         width: 16px;
         height: 16px;
         source: root.icon;
-        colorize: root.selected ? #005ce2 : #505866;
+        colorize: root.selected ? Theme.overlay-accent : Theme.overlay-icon-muted;
     }
 
     pointer := TouchArea {
@@ -93,7 +93,7 @@ component LanguageRow inherits HorizontalLayout {
         text: root.label;
         font-size: 12px;
         font-weight: 600;
-        color: #586171;
+        color: Theme.overlay-text-muted;
         vertical-alignment: center;
     }
     for idx in (root.source ? root.codes.length : max(0, root.codes.length - 1)): HudButton {
@@ -129,6 +129,7 @@ component ResizeHandle inherits TouchArea {
 
 export component OverlayHudWindow inherits Window {
     title: Localization.text("Live Caption Overlay");
+    icon: @image-url("../../assets/app-icon.png");
     preferred-width: 680px;
     preferred-height: 196px;
     min-width: 360px;
@@ -172,9 +173,9 @@ export component OverlayHudWindow inherits Window {
     Rectangle {
         width: 100%;
         height: 100%;
-        background: #f9f9faf0;
+        background: Theme.overlay-bg;
         border-width: 1px;
-        border-color: #151c2d1f;
+        border-color: Theme.overlay-border;
         border-radius: 18px;
         clip: true;
 
@@ -193,7 +194,7 @@ export component OverlayHudWindow inherits Window {
                     x: (parent.width - self.width) / 2;
                     y: 8px;
                     border-radius: 2px;
-                    background: #aeb2bb;
+                    background: Theme.overlay-handle;
                 }
 
                 HorizontalLayout {
@@ -207,12 +208,12 @@ export component OverlayHudWindow inherits Window {
                             height: 9px;
                             y: (parent.height - self.height) / 2;
                             border-radius: 5px;
-                            background: root.recording ? #ed4039 : #9da4af;
+                            background: root.recording ? Theme.overlay-status-live : Theme.overlay-status-idle;
                         }
                     }
                     Text {
                         text: Localization.text("LIVE CAPTIONS");
-                        color: #101627;
+                        color: Theme.overlay-text-primary;
                         font-size: 13px;
                         font-weight: 700;
                         vertical-alignment: center;
@@ -251,7 +252,7 @@ export component OverlayHudWindow inherits Window {
                 }
             }
 
-            Rectangle { height: 1px; background: #151c2d13; }
+            Rectangle { height: 1px; background: Theme.overlay-divider; }
 
             // Scrollable caption body with proportional font scaling & interlinear word translations
             if !root.language-menu-open: Rectangle {
@@ -270,7 +271,7 @@ export component OverlayHudWindow inherits Window {
                     Rectangle {
                         width: 3px;
                         border-radius: 2px;
-                        background: #086aff;
+                        background: Theme.overlay-accent;
                     }
 
                     Rectangle {
@@ -295,7 +296,7 @@ export component OverlayHudWindow inherits Window {
                                 if root.speaker-label != "": Text {
                                     width: parent.width;
                                     text: root.speaker-label;
-                                    color: #606775;
+                                    color: Theme.overlay-text-muted;
                                     font-size: Math.max(11px, 13px * root.font-scale);
                                     font-weight: 500;
                                     overflow: elide;
@@ -304,7 +305,7 @@ export component OverlayHudWindow inherits Window {
                                 if !root.has-caption: Text {
                                     width: parent.width;
                                     text: root.source-text;
-                                    color: #64748b;
+                                    color: Theme.overlay-text-muted;
                                     font-size: 22px * root.font-scale;
                                     font-weight: 600;
                                     wrap: word-wrap;
@@ -332,7 +333,7 @@ export component OverlayHudWindow inherits Window {
 
                                                 en-txt := Text {
                                                     text: word.en;
-                                                    color: #101627;
+                                                    color: Theme.overlay-text-primary;
                                                     font-size: 22px * root.font-scale;
                                                     font-weight: 700;
                                                     horizontal-alignment: center;
@@ -340,7 +341,7 @@ export component OverlayHudWindow inherits Window {
 
                                                 id-txt := Text {
                                                     text: word.id;
-                                                    color: #005ce2;
+                                                    color: Theme.overlay-accent;
                                                     font-size: Math.max(10px, 12px * root.font-scale);
                                                     font-weight: 500;
                                                     height: Math.max(14px, 16px * root.font-scale);
@@ -357,7 +358,7 @@ export component OverlayHudWindow inherits Window {
                                 if root.has-caption && (!root.gloss-enabled || root.gloss-lines.length == 0): Text {
                                     width: parent.width;
                                     text: root.source-text;
-                                    color: #101627;
+                                    color: Theme.overlay-text-primary;
                                     font-size: 22px * root.font-scale;
                                     font-weight: 700;
                                     wrap: word-wrap;
@@ -370,13 +371,13 @@ export component OverlayHudWindow inherits Window {
                                     Rectangle {
                                         width: parent.width;
                                         height: 1px;
-                                        background: #151c2d14;
+                                        background: Theme.overlay-divider;
                                     }
 
                                     Text {
                                         width: parent.width;
                                         text: root.translated-text;
-                                        color: root.gloss-enabled ? #475569 : #005ce2;
+                                        color: root.gloss-enabled ? Theme.overlay-text-secondary : Theme.overlay-accent;
                                         font-size: Math.max(12px, 16px * root.font-scale);
                                         font-weight: root.gloss-enabled ? 400 : 500;
                                         wrap: word-wrap;
@@ -392,7 +393,7 @@ export component OverlayHudWindow inherits Window {
                             width: 3px;
                             height: Math.max(20px, (parent.height / caption-body.preferred-height) * parent.height);
                             border-radius: 2px;
-                            background: #64748b66;
+                            background: Theme.overlay-scrollbar;
                         }
                     }
                 }
@@ -450,9 +451,9 @@ export component OverlayHudWindow inherits Window {
             height: 11px;
             background: transparent;
 
-            Rectangle { x: 7px; y: 7px; width: 2px; height: 2px; border-radius: 1px; background: br-resize.has-hover ? #475569 : #94a3b8; }
-            Rectangle { x: 3px; y: 7px; width: 2px; height: 2px; border-radius: 1px; background: br-resize.has-hover ? #475569 : #94a3b8; }
-            Rectangle { x: 7px; y: 3px; width: 2px; height: 2px; border-radius: 1px; background: br-resize.has-hover ? #475569 : #94a3b8; }
+            Rectangle { x: 7px; y: 7px; width: 2px; height: 2px; border-radius: 1px; background: br-resize.has-hover ? Theme.overlay-text-secondary : Theme.overlay-handle; }
+            Rectangle { x: 3px; y: 7px; width: 2px; height: 2px; border-radius: 1px; background: br-resize.has-hover ? Theme.overlay-text-secondary : Theme.overlay-handle; }
+            Rectangle { x: 7px; y: 3px; width: 2px; height: 2px; border-radius: 1px; background: br-resize.has-hover ? Theme.overlay-text-secondary : Theme.overlay-handle; }
         }
 
         // Invisible frameless window resize handles along edges and corners
