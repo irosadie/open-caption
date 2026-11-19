@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mn-core",
+    "crates/mn-storage",
+    "crates/mn-audio",
+    "crates/mn-inference",
+    "crates/mn-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+mn-core = { path = "crates/mn-core" }
+mn-storage = { path = "crates/mn-storage" }
+mn-audio = { path = "crates/mn-audio" }
+mn-inference = { path = "crates/mn-inference" }
+
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+parking_lot = "0.13"
+crossbeam-channel = "0.5"
+chrono = "0.4"
+directories = "6.0"
+uuid = { version = "1.11", features = ["v4", "fast-rng"] }
+rusqlite = { version = "0.33", features = ["bundled", "bundled-full"] }
+rustfft = "6.4"
+nnnoiseless = "0.5"
+cpal = "0.18"
+reqwest = { version = "0.13", features = ["json", "blocking", "rustls"] }
+hf-hub = { version = "1.0", features = ["rustls-tls", "blocking"] }
+whisper-rs = "0.16"
+ort = "2.0.0-rc.15"
+ct2rs = { version = "0.11", features = ["sentencepiece"] }
+screencapturekit = { version = "11.1", features = ["macos_13_0"] }
+slint = "1.19"
+slint-build = "1.19"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

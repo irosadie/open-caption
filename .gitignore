@@ -1,0 +1,30 @@
+# Rust build output
+/native/target/
+
+# Local recordings and generated transcript exports
+/recordings/
+/notes/
+*.sqlite
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.db
+*.db-shm
+*.db-wal
+
+# Downloaded speech and speaker models
+*.ggml
+*.gguf
+*.onnx
+*.safetensors
+
+# Local development and assistant state
+/.serena/
+/openspec/
+/design-qa.md
+
+# Local environment and operating-system files
+.env
+.env.*
+!.env.example
+.DS_Store

@@ -1,0 +1,536 @@
+import { GlossLine } from "../theme.slint";
+import { Localization } from "../localization.slint";
+import { LanguagePair } from "language_pair.slint";
+
+component HudButton inherits Rectangle {
+    in property <string> label;
+    in property <string> description: label;
+    in property <image> icon;
+    in property <bool> icon-only;
+    in property <bool> show-language-pair: false;
+    in property <string> source-language: "";
+    in property <string> target-language: "";
+    in property <bool> selected;
+    in property <bool> checkable;
+    in property <bool> outlined;
+    callback activated();
+
+    min-width: root.icon-only ? 30px : (root.show-language-pair ? 78px : button-text.preferred-width + 18px);
+    height: 28px;
+    border-radius: root.outlined ? 14px : 7px;
+    border-width: root.outlined || keyboard.has-focus ? 1px : 0px;
+    border-color: keyboard.has-focus ? #005ce2 : #c9cbd0;
+    background: root.selected ? #dae9ff : pointer.has-hover ? #e7e9ed : root.outlined ? #ffffffa6 : transparent;
+    forward-focus: keyboard;
+
+    accessible-role: button;
+    accessible-label: root.description;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.activated(); }
+
+    keyboard := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    button-text := Text {
+        visible: !root.icon-only && !root.show-language-pair;
+        text: root.label;
+        color: root.selected ? #004fbf : #151c2d;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    if root.show-language-pair: LanguagePair {
+        width: parent.width;
+        height: parent.height;
+        alignment: LayoutAlignment.center;
+        source: root.source-language;
+        target: root.target-language;
+        foreground: root.selected ? #004fbf : #151c2d;
+        font-size: 13px;
+        font-weight: 600;
+        arrow-size: 12px;
+        pair-spacing: 3px;
+    }
+
+    if root.icon-only: Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.icon;
+        colorize: root.selected ? #005ce2 : #505866;
+    }
+
+    pointer := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.activated(); }
+    }
+
+    Tooltip { text: @markdown("\{root.description}"); }
+}
+
+component LanguageRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <[string]> codes;
+    in property <[string]> names;
+    in property <int> selected-index;
+    in property <bool> source;
+    callback selected(int);
+
+    spacing: 4px;
+    Text {
+        width: 51px;
+        text: root.label;
+        font-size: 12px;
+        font-weight: 600;
+        color: #586171;
+        vertical-alignment: center;
+    }
+    for idx in (root.source ? root.codes.length : max(0, root.codes.length - 1)): HudButton {
+        label: root.codes[idx];
+        description: root.label + ": " + root.names[idx];
+        checkable: true;
+        selected: root.selected-index == idx;
+        activated => { root.selected(idx); }
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+component ResizeHandle inherits TouchArea {
+    in property <string> edge;
+    callback started(string);
+    callback moved-edge(string);
+    callback ended();
+
+    pointer-event(event) => {
+        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+            root.started(root.edge);
+        } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+            root.ended();
+        }
+    }
+
+    moved => {
+        if self.pressed {
+            root.moved-edge(root.edge);
+        }
+    }
+}
+
+export component OverlayHudWindow inherits Window {
+    title: Localization.text("Live Caption Overlay");
+    preferred-width: 680px;
+    preferred-height: 196px;
+    min-width: 360px;
+    min-height: 132px;
+    no-frame: true;
+    background: transparent;
+    always-on-top: root.pinned;
+
+    out property <length> panel-width: 680px;
+    out property <length> panel-height: 196px;
+    out property <float> font-scale: Math.max(0.72, Math.min(2.2, (root.width / 680px) * 0.45 + (root.height / 196px) * 0.55));
+    out property <length> caption-content-width: Math.max(200px, root.width - 70px);
+
+    in-out property <bool> pinned: true;
+    in-out property <bool> language-menu-open: false;
+    in property <bool> recording;
+    in property <bool> has-caption: false;
+    in property <bool> gloss-enabled: true;
+    in property <[GlossLine]> gloss-lines;
+    in property <[string]> language-codes;
+    in property <[string]> language-options;
+    in property <int> source-lang-index: 0;
+    in property <int> target-lang-index: 1;
+    in property <string> source-text: Localization.text("Waiting…");
+    in property <string> translated-text;
+    in property <string> speaker-label;
+
+    callback languages-changed(int, int);
+    callback pin-changed(bool);
+    callback toggle-gloss();
+    callback close-requested();
+    callback resize-started(string);
+    callback resize-moved(string);
+    callback resize-ended();
+    callback viewport-changed(length, length);
+
+    changed pinned => { root.pin-changed(root.pinned); }
+    changed width => { root.viewport-changed(root.width, root.height); }
+    changed height => { root.viewport-changed(root.width, root.height); }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #f9f9faf0;
+        border-width: 1px;
+        border-color: #151c2d1f;
+        border-radius: 18px;
+        clip: true;
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+
+            // Draggable header bar
+            Rectangle {
+                height: 42px;
+                WindowMoveArea {}
+
+                Rectangle {
+                    width: 42px;
+                    height: 4px;
+                    x: (parent.width - self.width) / 2;
+                    y: 8px;
+                    border-radius: 2px;
+                    background: #aeb2bb;
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    Rectangle {
+                        width: 10px;
+                        Rectangle {
+                            width: 9px;
+                            height: 9px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: root.recording ? #ed4039 : #9da4af;
+                        }
+                    }
+                    Text {
+                        text: Localization.text("LIVE CAPTIONS");
+                        color: #101627;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle { width: 4px; }
+                    HudButton {
+                        label: root.language-codes[root.source-lang-index] + " to " + root.language-codes[root.target-lang-index];
+                        description: Localization.text("Caption languages") + ": " + root.language-options[root.source-lang-index] + " to " + root.language-options[root.target-lang-index];
+                        show-language-pair: true;
+                        source-language: root.language-codes[root.source-lang-index];
+                        target-language: root.language-codes[root.target-lang-index];
+                        outlined: true;
+                        checkable: true;
+                        selected: root.language-menu-open;
+                        y: (parent.height - self.height) / 2;
+                        activated => { root.language-menu-open = !root.language-menu-open; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    HudButton {
+                        icon: @image-url("../icons/pin.svg");
+                        icon-only: true;
+                        description: root.pinned ? Localization.text("Unpin captions") : Localization.text("Keep captions on top");
+                        checkable: true;
+                        selected: root.pinned;
+                        y: (parent.height - self.height) / 2;
+                        activated => { root.pinned = !root.pinned; }
+                    }
+                    HudButton {
+                        icon: @image-url("../icons/x-lg.svg");
+                        icon-only: true;
+                        description: Localization.text("Close captions");
+                        y: (parent.height - self.height) / 2;
+                        activated => { root.close-requested(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: #151c2d13; }
+
+            // Scrollable caption body with proportional font scaling & interlinear word translations
+            if !root.language-menu-open: Rectangle {
+                vertical-stretch: 1;
+                background: transparent;
+
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding-top: 10px;
+                    padding-bottom: 12px;
+                    padding-left: 18px;
+                    padding-right: 16px;
+                    spacing: 12px;
+
+                    Rectangle {
+                        width: 3px;
+                        border-radius: 2px;
+                        background: #086aff;
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 1;
+                        background: transparent;
+                        clip: true;
+
+                        flick := Flickable {
+                            width: 100%;
+                            height: 100%;
+                            content-width: self.width;
+                            content-height: caption-body.preferred-height;
+
+                            caption-body := VerticalLayout {
+                                x: 0px;
+                                y: 0px;
+                                width: Math.max(160px, flick.width - 10px);
+                                spacing: 7px * root.font-scale;
+                                alignment: start;
+
+                                if root.speaker-label != "": Text {
+                                    width: parent.width;
+                                    text: root.speaker-label;
+                                    color: #606775;
+                                    font-size: Math.max(11px, 13px * root.font-scale);
+                                    font-weight: 500;
+                                    overflow: elide;
+                                }
+
+                                if !root.has-caption: Text {
+                                    width: parent.width;
+                                    text: root.source-text;
+                                    color: #64748b;
+                                    font-size: 22px * root.font-scale;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+
+                                if root.has-caption && root.gloss-enabled && root.gloss-lines.length > 0: VerticalLayout {
+                                    width: parent.width;
+                                    spacing: 5px * root.font-scale;
+
+                                    for line in root.gloss-lines: HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 5px * root.font-scale;
+
+                                        for word in line.words: Rectangle {
+                                            width: Math.max(en-txt.preferred-width, id-txt.preferred-width) + 2px;
+                                            height: word-col.preferred-height;
+                                            background: transparent;
+
+                                            word-col := VerticalLayout {
+                                                x: 0px;
+                                                y: 0px;
+                                                width: parent.width;
+                                                spacing: 1px;
+                                                alignment: start;
+
+                                                en-txt := Text {
+                                                    text: word.en;
+                                                    color: #101627;
+                                                    font-size: 22px * root.font-scale;
+                                                    font-weight: 700;
+                                                    horizontal-alignment: center;
+                                                }
+
+                                                id-txt := Text {
+                                                    text: word.id;
+                                                    color: #005ce2;
+                                                    font-size: Math.max(10px, 12px * root.font-scale);
+                                                    font-weight: 500;
+                                                    height: Math.max(14px, 16px * root.font-scale);
+                                                    vertical-alignment: center;
+                                                    horizontal-alignment: center;
+                                                    opacity: word.id != "" ? 1.0 : 0.0;
+                                                    animate opacity { duration: 140ms; easing: ease-out; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.has-caption && (!root.gloss-enabled || root.gloss-lines.length == 0): Text {
+                                    width: parent.width;
+                                    text: root.source-text;
+                                    color: #101627;
+                                    font-size: 22px * root.font-scale;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+
+                                if root.has-caption && root.translated-text != "": VerticalLayout {
+                                    width: parent.width;
+                                    spacing: 5px * root.font-scale;
+
+                                    Rectangle {
+                                        width: parent.width;
+                                        height: 1px;
+                                        background: #151c2d14;
+                                    }
+
+                                    Text {
+                                        width: parent.width;
+                                        text: root.translated-text;
+                                        color: root.gloss-enabled ? #475569 : #005ce2;
+                                        font-size: Math.max(12px, 16px * root.font-scale);
+                                        font-weight: root.gloss-enabled ? 400 : 500;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Subtle scroll indicator when caption exceeds viewport height
+                        if caption-body.preferred-height > flick.height && flick.height > 16px: Rectangle {
+                            x: parent.width - 4px;
+                            y: Math.max(0px, Math.min(parent.height - self.height, (-flick.content-y / caption-body.preferred-height) * parent.height));
+                            width: 3px;
+                            height: Math.max(20px, (parent.height / caption-body.preferred-height) * parent.height);
+                            border-radius: 2px;
+                            background: #64748b66;
+                        }
+                    }
+                }
+            }
+
+            // Scrollable quick language + word-translations menu
+            if root.language-menu-open: Flickable {
+                vertical-stretch: 1;
+                content-width: Math.max(self.width, menu-body.preferred-width);
+                content-height: menu-body.preferred-height;
+
+                menu-body := VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 9px;
+                    padding-bottom: 10px;
+                    spacing: 5px;
+                    LanguageRow {
+                        label: Localization.text("Source");
+                        codes: root.language-codes;
+                        names: root.language-options;
+                        source: true;
+                        selected-index: root.source-lang-index;
+                        selected(idx) => { root.languages-changed(idx, root.target-lang-index); }
+                    }
+                    LanguageRow {
+                        label: Localization.text("Target");
+                        codes: root.language-codes;
+                        names: root.language-options;
+                        selected-index: root.target-lang-index;
+                        selected(idx) => { root.languages-changed(root.source-lang-index, idx); }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        HudButton {
+                            label: root.gloss-enabled ? Localization.text("Word translations on") : Localization.text("Word translations off");
+                            description: Localization.text("Show caption translation");
+                            checkable: true;
+                            selected: root.gloss-enabled;
+                            outlined: true;
+                            activated => { root.toggle-gloss(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Subtle visual resize grip in bottom-right corner
+        Rectangle {
+            x: parent.width - 15px;
+            y: parent.height - 15px;
+            width: 11px;
+            height: 11px;
+            background: transparent;
+
+            Rectangle { x: 7px; y: 7px; width: 2px; height: 2px; border-radius: 1px; background: br-resize.has-hover ? #475569 : #94a3b8; }
+            Rectangle { x: 3px; y: 7px; width: 2px; height: 2px; border-radius: 1px; background: br-resize.has-hover ? #475569 : #94a3b8; }
+            Rectangle { x: 7px; y: 3px; width: 2px; height: 2px; border-radius: 1px; background: br-resize.has-hover ? #475569 : #94a3b8; }
+        }
+
+        // Invisible frameless window resize handles along edges and corners
+        ResizeHandle {
+            edge: "top";
+            x: 12px; y: 0px;
+            width: Math.max(0px, parent.width - 24px);
+            height: 5px;
+            mouse-cursor: MouseCursor.ns-resize;
+            started(e) => { root.resize-started(e); }
+            moved-edge(e) => { root.resize-moved(e); }
+            ended => { root.resize-ended(); }
+        }
+        ResizeHandle {
+            edge: "bottom";
+            x: 12px; y: parent.height - 6px;
+            width: Math.max(0px, parent.width - 24px);
+            height: 6px;
+            mouse-cursor: MouseCursor.ns-resize;
+            started(e) => { root.resize-started(e); }
+            moved-edge(e) => { root.resize-moved(e); }
+            ended => { root.resize-ended(); }
+        }
+        ResizeHandle {
+            edge: "left";
+            x: 0px; y: 12px;
+            width: 6px;
+            height: Math.max(0px, parent.height - 24px);
+            mouse-cursor: MouseCursor.ew-resize;
+            started(e) => { root.resize-started(e); }
+            moved-edge(e) => { root.resize-moved(e); }
+            ended => { root.resize-ended(); }
+        }
+        ResizeHandle {
+            edge: "right";
+            x: parent.width - 6px; y: 12px;
+            width: 6px;
+            height: Math.max(0px, parent.height - 24px);
+            mouse-cursor: MouseCursor.ew-resize;
+            started(e) => { root.resize-started(e); }
+            moved-edge(e) => { root.resize-moved(e); }
+            ended => { root.resize-ended(); }
+        }
+        ResizeHandle {
+            edge: "top-left";
+            x: 0px; y: 0px;
+            width: 12px; height: 12px;
+            mouse-cursor: MouseCursor.nwse-resize;
+            started(e) => { root.resize-started(e); }
+            moved-edge(e) => { root.resize-moved(e); }
+            ended => { root.resize-ended(); }
+        }
+        ResizeHandle {
+            edge: "top-right";
+            x: parent.width - 12px; y: 0px;
+            width: 12px; height: 12px;
+            mouse-cursor: MouseCursor.nesw-resize;
+            started(e) => { root.resize-started(e); }
+            moved-edge(e) => { root.resize-moved(e); }
+            ended => { root.resize-ended(); }
+        }
+        ResizeHandle {
+            edge: "bottom-left";
+            x: 0px; y: parent.height - 14px;
+            width: 14px; height: 14px;
+            mouse-cursor: MouseCursor.nesw-resize;
+            started(e) => { root.resize-started(e); }
+            moved-edge(e) => { root.resize-moved(e); }
+            ended => { root.resize-ended(); }
+        }
+        br-resize := ResizeHandle {
+            edge: "bottom-right";
+            x: parent.width - 18px; y: parent.height - 18px;
+            width: 18px; height: 18px;
+            mouse-cursor: MouseCursor.nwse-resize;
+            started(e) => { root.resize-started(e); }
+            moved-edge(e) => { root.resize-moved(e); }
+            ended => { root.resize-ended(); }
+        }
+    }
+}

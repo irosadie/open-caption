@@ -1,0 +1,1231 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, SessionHistoryItem, HistoryCaptionRow } from "../theme.slint";
+import { Localization } from "../localization.slint";
+import { LanguagePair } from "language_pair.slint";
+
+component PaginationBar inherits Rectangle {
+    in property <int> current-page: 1;
+    in property <int> total-pages: 1;
+    in property <string> range-text: "";
+    callback page-changed(int);
+
+    height: 52px;
+    background: #ffffff;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        alignment: center;
+        spacing: 12px;
+
+        // Prev
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                property <bool> can-prev: root.current-page > 1;
+                width: 30px;
+                height: 30px;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                background: !can-prev ? #f8fafc : (ta-prev.has-hover ? #f1f5f9 : #ffffff);
+                opacity: can-prev ? 1.0 : 0.45;
+                animate background { duration: 100ms; }
+
+                ta-prev := TouchArea {
+                    enabled: can-prev;
+                    clicked => { root.page-changed(root.current-page - 1); }
+                }
+
+                Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    source: @image-url("../icons/chevron-left.svg");
+                    colorize: #334155;
+                }
+            }
+        }
+
+        // Centered Page & Range Indicator
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: Localization.text("Page") + " " + root.current-page + " / " + Math.max(1, root.total-pages);
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                if root.range-text != "": Text {
+                    text: "•";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                if root.range-text != "": Text {
+                    text: root.range-text;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Next
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                property <bool> can-next: root.current-page < root.total-pages;
+                width: 30px;
+                height: 30px;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                background: !can-next ? #f8fafc : (ta-next.has-hover ? #f1f5f9 : #ffffff);
+                opacity: can-next ? 1.0 : 0.45;
+                animate background { duration: 100ms; }
+
+                ta-next := TouchArea {
+                    enabled: can-next;
+                    clicked => { root.page-changed(root.current-page + 1); }
+                }
+
+                Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    source: @image-url("../icons/chevron-right.svg");
+                    colorize: #334155;
+                }
+            }
+        }
+    }
+}
+
+component SelectedSessionMeta inherits HorizontalLayout {
+    in property <string> date-text: "";
+    in property <string> duration-text: "";
+    in property <string> source-language: "";
+    in property <string> target-language: "";
+    in property <string> caption-count-text: "";
+
+    spacing: 6px;
+    alignment: start;
+
+    Text {
+        text: root.date-text;
+        color: Theme.text-muted;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    Text {
+        text: "•";
+        color: Theme.text-muted;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.duration-text;
+        color: Theme.text-muted;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    Text {
+        text: "•";
+        color: Theme.text-muted;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    LanguagePair {
+        source: root.source-language;
+        target: root.target-language;
+        foreground: Theme.text-muted;
+        font-size: 13px;
+        font-weight: 400;
+        arrow-size: 12px;
+        pair-spacing: 4px;
+    }
+    Text {
+        text: "•";
+        color: Theme.text-muted;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.caption-count-text;
+        color: Theme.text-muted;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+}
+
+export component HistoriesView inherits Rectangle {
+    in property <[SessionHistoryItem]> sessions: [];
+    in property <int> session-page: 1;
+    in property <int> session-total-pages: 1;
+    in property <int> session-total-count: 0;
+    in property <string> session-range-text: "";
+
+    in-out property <string> selected-session-id: "";
+    in property <string> selected-title: "";
+    in property <string> selected-date: "";
+    in property <string> selected-duration: "";
+    in property <string> selected-source-language: "";
+    in property <string> selected-target-language: "";
+    in property <string> selected-caption-count: "";
+    in property <[HistoryCaptionRow]> captions: [];
+    in property <int> caption-page: 1;
+    in property <int> caption-total-pages: 1;
+    in property <string> caption-range-text: "";
+
+    in-out property <int> vtt-mode-index: 0; // 0: Dual, 1: Source, 2: Target
+    in-out property <string> status-message: "";
+
+    private property <bool> confirm-delete: false;
+    private property <bool> editing-title: false;
+    private property <string> draft-title: "";
+
+    callback back-clicked();
+    callback refresh-clicked();
+    callback select-session(string);
+    callback session-page-changed(int);
+    callback caption-page-changed(int);
+    callback export-vtt(string, int);
+    callback rename-session(string, string);
+    callback delete-session(string);
+
+    background: #ffffff;
+
+    VerticalLayout {
+        spacing: 0;
+
+        // --- Top Bar ---
+        Rectangle {
+            height: 64px;
+            background: #ffffff;
+
+            HorizontalLayout {
+                padding-left: 32px;
+                padding-right: 32px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 16px;
+
+                    Text {
+                        text: "Meeting Notes";
+                        color: Theme.text-primary;
+                        font-size: 20px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 1px;
+                        height: 18px;
+                        background: Theme.divider;
+                        cross-axis-self-alignment: center;
+                    }
+
+                    TouchArea {
+                        clicked => {
+                            root.confirm-delete = false;
+                            root.editing-title = false;
+                            root.back-clicked();
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                width: 16px;
+                                background: #ffffff00;
+                                Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    source: @image-url("../icons/arrow-left.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    colorize: #475569;
+                                }
+                            }
+                            Text {
+                                text: Localization.text("Back to meeting");
+                                color: #475569;
+                                font-size: 14px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: Localization.text("History");
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 108px;
+                        height: 36px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        background: ta-refresh.has-hover ? #f1f5f9 : #ffffff;
+                        animate background { duration: 100ms; }
+                        ta-refresh := TouchArea {
+                            clicked => {
+                                root.confirm-delete = false;
+                                root.editing-title = false;
+                                root.refresh-clicked();
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            alignment: center;
+                            Rectangle {
+                                width: 14px;
+                                background: #ffffff00;
+                                Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 14px;
+                                    height: 14px;
+                                    source: @image-url("../icons/refresh.svg");
+                                    colorize: #475569;
+                                }
+                            }
+                            Text {
+                                text: Localization.text("Refresh");
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.divider; }
+
+        // --- Optional Status Toast Banner ---
+        if root.status-message != "": Rectangle {
+            height: 42px;
+            background: #eff6ff;
+            HorizontalLayout {
+                padding-left: 32px;
+                padding-right: 24px;
+                alignment: space-between;
+
+                Text {
+                    text: root.status-message;
+                    color: #1d4ed8;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    background: ta-dismiss.has-hover ? #dbeafe : #ffffff00;
+                    ta-dismiss := TouchArea {
+                        clicked => { root.status-message = ""; }
+                    }
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 12px;
+                        height: 12px;
+                        source: @image-url("../icons/x-lg.svg");
+                        colorize: #1d4ed8;
+                    }
+                }
+            }
+        }
+
+        if root.status-message != "": Rectangle { height: 1px; background: #bfdbfe; }
+
+        // --- Split Master-Detail Content ---
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // --- Left Pane: Paginated Session List ---
+            Rectangle {
+                width: 360px;
+                background: #fbfcfd;
+
+                VerticalLayout {
+                    spacing: 0;
+
+                    // Header
+                    Rectangle {
+                        height: 48px;
+                        background: #fbfcfd;
+                        HorizontalLayout {
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            alignment: space-between;
+                            Text {
+                                text: Localization.text("Sessions");
+                                color: Theme.text-primary;
+                                font-size: 15px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                height: 22px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 11px;
+                                background: #e2e8f0;
+                                HorizontalLayout {
+                                    padding-left: 9px;
+                                    padding-right: 9px;
+                                    Text {
+                                        text: root.session-total-count + " " + Localization.text("saved");
+                                        color: #334155;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    // List or Empty State
+                    if root.sessions.length == 0: Rectangle {
+                        vertical-stretch: 1;
+                        background: #ffffff00;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            padding: 24px;
+                            Text {
+                                text: Localization.text("No session history yet.");
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: Localization.text("Start recording to automatically save transcripts to the database.");
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    if root.sessions.length > 0: ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            for item in root.sessions: Rectangle {
+                                property <bool> is-selected: item.id == root.selected-session-id;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: is-selected ? Theme.accent : Theme.card-border;
+                                background: is-selected ? #eff6ff : (ta-sess.has-hover ? #f8fafc : #ffffff);
+                                animate background { duration: 100ms; }
+                                animate border-color { duration: 100ms; }
+
+                                ta-sess := TouchArea {
+                                    clicked => {
+                                        root.confirm-delete = false;
+                                        root.editing-title = false;
+                                        root.selected-session-id = item.id;
+                                        root.select-session(item.id);
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: item.title;
+                                        color: is-selected ? #1d4ed8 : Theme.text-primary;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: item.date-formatted + "  •  " + item.duration-formatted;
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+                                        Rectangle {
+                                            height: 20px;
+                                            horizontal-stretch: 0;
+                                            border-radius: 5px;
+                                            background: is-selected ? #dbeafe : #f1f5f9;
+                                            HorizontalLayout {
+                                                padding-left: 7px;
+                                                padding-right: 7px;
+                                                alignment: center;
+                                                LanguagePair {
+                                                    source: item.source-language;
+                                                    target: item.target-language;
+                                                    foreground: is-selected ? #1d4ed8 : #475569;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    arrow-size: 10px;
+                                                    pair-spacing: 3px;
+                                                }
+                                            }
+                                        }
+                                        Rectangle {
+                                            height: 20px;
+                                            horizontal-stretch: 0;
+                                            border-radius: 5px;
+                                            background: is-selected ? #dbeafe : #f1f5f9;
+                                            HorizontalLayout {
+                                                padding-left: 7px;
+                                                padding-right: 7px;
+                                                Text {
+                                                    text: item.segment-count == 1 ? Localization.text("1 caption") : item.segment-count + " " + Localization.text("captions");
+                                                    color: is-selected ? #1d4ed8 : #475569;
+                                                    font-size: 11px;
+                                                    font-weight: 500;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    PaginationBar {
+                        current-page: root.session-page;
+                        total-pages: root.session-total-pages;
+                        range-text: root.session-range-text;
+                        page-changed(p) => {
+                            root.confirm-delete = false;
+                            root.editing-title = false;
+                            root.session-page-changed(p);
+                        }
+                    }
+                }
+            }
+
+            Rectangle { width: 1px; background: Theme.divider; }
+
+            // --- Right Pane: Selected Session Captions & Export VTT ---
+            Rectangle {
+                horizontal-stretch: 1;
+                background: #ffffff;
+
+                if root.selected-session-id == "": VerticalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    padding: 40px;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Image {
+                            width: 40px;
+                            height: 40px;
+                            source: @image-url("../icons/clock-history.svg");
+                            colorize: #94a3b8;
+                        }
+                    }
+                    Text {
+                        text: Localization.text("Select a meeting session");
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: Localization.text("Click a history item on the left to view captions and export WebVTT (.vtt).");
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.selected-session-id != "": VerticalLayout {
+                    spacing: 0;
+
+                    // Detail Header
+                    Rectangle {
+                        background: #ffffff;
+                        VerticalLayout {
+                            padding-left: 28px;
+                            padding-right: 28px;
+                            padding-top: 20px;
+                            padding-bottom: 18px;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                spacing: 16px;
+
+                                if !root.editing-title: VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        height: 36px;
+                                        spacing: 6px;
+                                        alignment: start;
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            height: 36px;
+                                            border-radius: 6px;
+                                            background: ta-title.has-hover ? #f8fafc : #ffffff00;
+                                            animate background { duration: 100ms; }
+                                            ta-title := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.draft-title = root.selected-title;
+                                                    root.editing-title = true;
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                padding-right: 4px;
+                                                Text {
+                                                    text: root.selected-title;
+                                                    height: 36px;
+                                                    color: Theme.text-primary;
+                                                    font-size: 20px;
+                                                    font-weight: 700;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 28px;
+                                                height: 28px;
+                                                border-radius: 6px;
+                                                border-width: 1px;
+                                                border-color: ta-edit-title.has-hover ? Theme.card-border : #ffffff00;
+                                                background: ta-edit-title.has-hover ? #f1f5f9 : #ffffff00;
+                                                animate background { duration: 100ms; }
+                                                ta-edit-title := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.draft-title = root.selected-title;
+                                                        root.editing-title = true;
+                                                    }
+                                                }
+                                                Image {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 14px;
+                                                    height: 14px;
+                                                    source: @image-url("../icons/pencil.svg");
+                                                    colorize: ta-edit-title.has-hover ? Theme.accent : #64748b;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SelectedSessionMeta {
+                                        horizontal-stretch: 1;
+                                        date-text: root.selected-date;
+                                        duration-text: root.selected-duration;
+                                        source-language: root.selected-source-language;
+                                        target-language: root.selected-target-language;
+                                        caption-count-text: root.selected-caption-count;
+                                    }
+                                }
+
+                                if root.editing-title: VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+
+                                    Rectangle {
+                                        height: 36px;
+                                        max-width: 560px;
+                                        background: #ffffff00;
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Rectangle {
+                                                horizontal-stretch: 1;
+                                                height: 36px;
+                                                border-radius: 8px;
+                                                border-width: title-input.has-focus ? 1.5px : 1px;
+                                                border-color: title-input.has-focus ? Theme.accent : #cbd5e1;
+                                                background: #ffffff;
+                                                drop-shadow-blur: title-input.has-focus ? 6px : 0px;
+                                                drop-shadow-color: #2563eb22;
+                                                animate border-color { duration: 100ms; }
+
+                                                HorizontalLayout {
+                                                    padding-left: 12px;
+                                                    padding-right: 8px;
+                                                    spacing: 6px;
+
+                                                    Rectangle {
+                                                        horizontal-stretch: 1;
+                                                        clip: true;
+                                                        background: #ffffff00;
+
+                                                        if root.draft-title == "": Text {
+                                                            x: 0;
+                                                            width: parent.width;
+                                                            height: parent.height;
+                                                            text: Localization.text("Enter meeting name...");
+                                                            color: #94a3b8;
+                                                            font-size: 14px;
+                                                            font-weight: 500;
+                                                            vertical-alignment: center;
+                                                        }
+
+                                                        title-input := TextInput {
+                                                            x: 0;
+                                                            width: parent.width;
+                                                            height: parent.height;
+                                                            text <=> root.draft-title;
+                                                            color: Theme.text-primary;
+                                                            font-size: 14px;
+                                                            font-weight: 600;
+                                                            vertical-alignment: center;
+                                                            single-line: true;
+                                                            selection-background-color: #bfdbfe;
+                                                            selection-foreground-color: #0f172a;
+                                                            init => {
+                                                                self.focus();
+                                                            }
+                                                            accepted => {
+                                                                if root.draft-title != "" {
+                                                                    root.editing-title = false;
+                                                                    root.rename-session(root.selected-session-id, root.draft-title);
+                                                                }
+                                                            }
+                                                            key-pressed(event) => {
+                                                                if event.text == Key.Escape {
+                                                                    root.editing-title = false;
+                                                                    return accept;
+                                                                }
+                                                                return reject;
+                                                            }
+                                                        }
+                                                    }
+
+                                                    if root.draft-title != "": VerticalLayout {
+                                                        alignment: center;
+                                                        Rectangle {
+                                                            width: 22px;
+                                                            height: 22px;
+                                                            border-radius: 11px;
+                                                            background: ta-clear-title.has-hover ? #e2e8f0 : #f1f5f9;
+                                                            animate background { duration: 100ms; }
+                                                            ta-clear-title := TouchArea {
+                                                                mouse-cursor: pointer;
+                                                                clicked => {
+                                                                    root.draft-title = "";
+                                                                    title-input.focus();
+                                                                }
+                                                            }
+                                                            Image {
+                                                                x: (parent.width - self.width) / 2;
+                                                                y: (parent.height - self.height) / 2;
+                                                                width: 9px;
+                                                                height: 9px;
+                                                                source: @image-url("../icons/x-lg.svg");
+                                                                colorize: #64748b;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                horizontal-stretch: 0;
+                                                min-width: 72px;
+                                                height: 36px;
+                                                border-radius: 8px;
+                                                background: root.draft-title == ""
+                                                    ? #93c5fd
+                                                    : (ta-save-title.has-hover ? #1d4ed8 : Theme.accent);
+                                                animate background { duration: 100ms; }
+                                                ta-save-title := TouchArea {
+                                                    enabled: root.draft-title != "";
+                                                    mouse-cursor: root.draft-title != "" ? pointer : default;
+                                                    clicked => {
+                                                        root.editing-title = false;
+                                                        root.rename-session(root.selected-session-id, root.draft-title);
+                                                    }
+                                                }
+                                                HorizontalLayout {
+                                                    padding-left: 14px;
+                                                    padding-right: 14px;
+                                                    alignment: center;
+                                                    Text {
+                                                        text: Localization.text("Save");
+                                                        height: 36px;
+                                                        color: #ffffff;
+                                                        font-size: 13px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                horizontal-stretch: 0;
+                                                min-width: 72px;
+                                                height: 36px;
+                                                border-radius: 8px;
+                                                border-width: 1px;
+                                                border-color: Theme.card-border;
+                                                background: ta-canc-title.has-hover ? #f1f5f9 : #ffffff;
+                                                animate background { duration: 100ms; }
+                                                ta-canc-title := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.editing-title = false; }
+                                                }
+                                                HorizontalLayout {
+                                                    padding-left: 14px;
+                                                    padding-right: 14px;
+                                                    alignment: center;
+                                                    Text {
+                                                        text: Localization.text("Cancel");
+                                                        height: 36px;
+                                                        color: #334155;
+                                                        font-size: 13px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    SelectedSessionMeta {
+                                        horizontal-stretch: 1;
+                                        date-text: root.selected-date;
+                                        duration-text: root.selected-duration;
+                                        source-language: root.selected-source-language;
+                                        target-language: root.selected-target-language;
+                                        caption-count-text: root.selected-caption-count;
+                                    }
+                                }
+
+                                // Action Controls: Export .vtt Dropdown + Delete
+                                if !root.editing-title: VerticalLayout {
+                                    horizontal-stretch: 0;
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+
+                                        // Export .vtt Dropdown Button
+                                        exp-btn := Rectangle {
+                                            property <bool> was-open-on-press: false;
+                                            height: 38px;
+                                            border-radius: 8px;
+                                            background: (vtt-popup.is-open || ta-exp.has-hover) ? #1d4ed8 : Theme.accent;
+                                            animate background { duration: 100ms; }
+
+                                            ta-exp := TouchArea {
+                                                mouse-cursor: pointer;
+                                                pointer-event(ev) => {
+                                                    if ev.kind == PointerEventKind.down {
+                                                        exp-btn.was-open-on-press = vtt-popup.is-open;
+                                                    }
+                                                }
+                                                clicked => {
+                                                    if !exp-btn.was-open-on-press {
+                                                        vtt-popup.show();
+                                                    }
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                padding-left: 14px;
+                                                padding-right: 11px;
+                                                spacing: 8px;
+                                                alignment: center;
+
+                                                Rectangle {
+                                                    width: 15px;
+                                                    height: 38px;
+                                                    background: #ffffff00;
+                                                    Image {
+                                                        x: 0px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        width: 15px;
+                                                        height: 15px;
+                                                        source: @image-url("../icons/file-earmark-arrow-down.svg");
+                                                        colorize: #ffffff;
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: Localization.text("Export .vtt");
+                                                    height: 38px;
+                                                    color: #ffffff;
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                Rectangle {
+                                                    width: 1px;
+                                                    height: 38px;
+                                                    background: #ffffff00;
+                                                    Rectangle {
+                                                        x: 0px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        width: 1px;
+                                                        height: 16px;
+                                                        background: #ffffff40;
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    width: 13px;
+                                                    height: 38px;
+                                                    background: #ffffff00;
+                                                    Image {
+                                                        x: 0px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        width: 13px;
+                                                        height: 13px;
+                                                        source: vtt-popup.is-open
+                                                            ? @image-url("../icons/chevron-up.svg")
+                                                            : @image-url("../icons/chevron-down.svg");
+                                                        colorize: #ffffff;
+                                                    }
+                                                }
+                                            }
+
+                                            vtt-popup := PopupWindow {
+                                                width: 184px;
+                                                height: 165px;
+                                                x: exp-btn.width - self.width;
+                                                y: exp-btn.height + 6px;
+                                                close-policy: close-on-click-outside;
+
+                                                Rectangle {
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    background: #ffffff;
+                                                    border-width: 1px;
+                                                    border-color: Theme.card-border;
+                                                    border-radius: 12px;
+                                                    drop-shadow-blur: 18px;
+                                                    drop-shadow-offset-y: 6px;
+                                                    drop-shadow-color: #0f172a22;
+
+                                                    VerticalLayout {
+                                                        padding: 8px;
+                                                        spacing: 4px;
+
+                                                        HorizontalLayout {
+                                                            height: 28px;
+                                                            padding-left: 8px;
+                                                            padding-right: 8px;
+                                                            alignment: start;
+                                                            Text {
+                                                                text: Localization.text("Export .vtt");
+                                                                color: Theme.text-muted;
+                                                                font-size: 11.5px;
+                                                                font-weight: 600;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+
+                                                        Rectangle {
+                                                            height: 1px;
+                                                            background: Theme.divider;
+                                                        }
+
+                                                        VerticalLayout {
+                                                            spacing: 2px;
+
+                                                            for opt in [
+                                                                { idx: 0, label: Localization.text("Dual") },
+                                                                { idx: 1, label: Localization.text("Source") },
+                                                                { idx: 2, label: Localization.text("Target") },
+                                                            ]: Rectangle {
+                                                                height: 36px;
+                                                                border-radius: 8px;
+                                                                background: ta-opt.has-hover
+                                                                    ? #eff6ff
+                                                                    : (root.vtt-mode-index == opt.idx ? #f8fafc : #ffffff00);
+                                                                animate background { duration: 80ms; }
+
+                                                                ta-opt := TouchArea {
+                                                                    mouse-cursor: pointer;
+                                                                    clicked => {
+                                                                        root.vtt-mode-index = opt.idx;
+                                                                        vtt-popup.close();
+                                                                        root.export-vtt(root.selected-session-id, opt.idx);
+                                                                    }
+                                                                }
+
+                                                                HorizontalLayout {
+                                                                    padding-left: 10px;
+                                                                    padding-right: 10px;
+                                                                    spacing: 8px;
+
+                                                                    Rectangle {
+                                                                        width: 14px;
+                                                                        height: 36px;
+                                                                        background: #ffffff00;
+                                                                        Image {
+                                                                            x: 0px;
+                                                                            y: (parent.height - self.height) / 2;
+                                                                            width: 13px;
+                                                                            height: 13px;
+                                                                            source: @image-url("../icons/file-earmark-arrow-down.svg");
+                                                                            colorize: ta-opt.has-hover ? Theme.accent : #64748b;
+                                                                        }
+                                                                    }
+
+                                                                    Text {
+                                                                        text: opt.label;
+                                                                        height: 36px;
+                                                                        color: ta-opt.has-hover
+                                                                            ? #1d4ed8
+                                                                            : Theme.text-primary;
+                                                                        font-size: 13px;
+                                                                        font-weight: root.vtt-mode-index == opt.idx ? 600 : 500;
+                                                                        vertical-alignment: center;
+                                                                        horizontal-stretch: 1;
+                                                                    }
+
+                                                                    if root.vtt-mode-index == opt.idx: Rectangle {
+                                                                        width: 14px;
+                                                                        height: 36px;
+                                                                        background: #ffffff00;
+                                                                        Image {
+                                                                            x: 0px;
+                                                                            y: (parent.height - self.height) / 2;
+                                                                            width: 13px;
+                                                                            height: 13px;
+                                                                            source: @image-url("../icons/check.svg");
+                                                                            colorize: Theme.accent;
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Delete / Confirm Delete
+                                        if !root.confirm-delete: Rectangle {
+                                            width: 38px;
+                                            height: 38px;
+                                            border-radius: 8px;
+                                            border-width: 1px;
+                                            border-color: Theme.card-border;
+                                            background: ta-del.has-hover ? #fef2f2 : #ffffff;
+                                            animate background { duration: 100ms; }
+                                            ta-del := TouchArea {
+                                                clicked => { root.confirm-delete = true; }
+                                            }
+                                            Image {
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 15px;
+                                                height: 15px;
+                                                source: @image-url("../icons/trash.svg");
+                                                colorize: ta-del.has-hover ? #dc2626 : #64748b;
+                                            }
+                                        }
+
+                                        if root.confirm-delete: HorizontalLayout {
+                                            spacing: 6px;
+                                            Rectangle {
+                                                width: 82px;
+                                                height: 38px;
+                                                border-radius: 8px;
+                                                background: ta-conf-del.has-hover ? #dc2626 : #ef4444;
+                                                ta-conf-del := TouchArea {
+                                                    clicked => {
+                                                        root.confirm-delete = false;
+                                                        root.editing-title = false;
+                                                        root.delete-session(root.selected-session-id);
+                                                    }
+                                                }
+                                                Text {
+                                                    text: Localization.text("Confirm");
+                                                    color: #ffffff;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            Rectangle {
+                                                width: 64px;
+                                                height: 38px;
+                                                border-radius: 8px;
+                                                border-width: 1px;
+                                                border-color: Theme.card-border;
+                                                background: ta-canc-del.has-hover ? #f1f5f9 : #ffffff;
+                                                ta-canc-del := TouchArea {
+                                                    clicked => { root.confirm-delete = false; }
+                                                }
+                                                Text {
+                                                text: Localization.text("Cancel");
+                                                    color: Theme.text-primary;
+                                                    font-size: 12px;
+                                                    font-weight: 500;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    // Captions Body
+                    if root.captions.length == 0: Rectangle {
+                        vertical-stretch: 1;
+                        background: #ffffff00;
+                        Text {
+                            text: Localization.text("No captions are saved for this session.");
+                            color: Theme.text-muted;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.captions.length > 0: ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding-left: 28px;
+                            padding-right: 28px;
+                            padding-top: 12px;
+                            padding-bottom: 12px;
+                            spacing: 0;
+
+                            for row in root.captions: VerticalLayout {
+                                padding-top: 14px;
+                                padding-bottom: 14px;
+                                spacing: 12px;
+
+                                HorizontalLayout {
+                                    spacing: 18px;
+
+                                    // Time & Duration
+                                    VerticalLayout {
+                                        width: 112px;
+                                        spacing: 3px;
+                                        Text {
+                                            text: row.time-range;
+                                            color: Theme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: row.duration;
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                        }
+                                    }
+
+                                    // Speaker badge
+                                    VerticalLayout {
+                                        width: 108px;
+                                        alignment: start;
+                                        Rectangle {
+                                            height: 24px;
+                                            border-radius: 6px;
+                                            background: row.has-speaker ? row.speaker-color.transparentize(0.86) : #f1f5f9;
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                Text {
+                                                    text: (row.has-speaker && row.speaker-label != "") ? row.speaker-label : Localization.text("You");
+                                                    color: row.has-speaker ? row.speaker-color : #475569;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Source & Translation
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text {
+                                            text: row.english;
+                                            color: Theme.text-primary;
+                                            font-size: 16px;
+                                            font-weight: 600;
+                                            wrap: word-wrap;
+                                        }
+                                        if row.indonesian != "": Text {
+                                            text: row.indonesian;
+                                            color: Theme.accent;
+                                            font-size: 14px;
+                                            font-weight: 400;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: Theme.divider; }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    // Caption Pagination Footer
+                    PaginationBar {
+                        current-page: root.caption-page;
+                        total-pages: root.caption-total-pages;
+                        range-text: root.caption-range-text;
+                        page-changed(p) => { root.caption-page-changed(p); }
+                    }
+                }
+            }
+        }
+    }
+}

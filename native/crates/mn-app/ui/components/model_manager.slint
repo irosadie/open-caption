@@ -1,0 +1,684 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, ModelEntryItem } from "../theme.slint";
+import { Localization } from "../localization.slint";
+
+export component ModelManagerModal inherits Rectangle {
+    in property <bool> open: false;
+    in-out property <int> active-tab: 0; // 0: speech, 1: translation, 2: speaker
+    in property <[ModelEntryItem]> speech-models: [];
+    in property <[ModelEntryItem]> translation-models: [];
+    in property <[ModelEntryItem]> speaker-models: [];
+    in property <string> status-message: "";
+
+    in-out property <string> custom-repo: "";
+    in-out property <string> custom-filename: "";
+
+    callback close();
+    callback select-model(string, string);
+    callback download-model(string, string);
+    callback add-custom-model(string, string, string);
+
+    if root.open: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #0f172a66;
+
+        TouchArea {
+            clicked => { root.close(); }
+        }
+
+        // Outer shadow shell (separate from clip container so drop-shadow is never clipped)
+        Rectangle {
+            width: Math.min(820px, parent.width - 48px);
+            height: Math.min(640px, parent.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-radius: 16px;
+            drop-shadow-blur: 32px;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-color: #0f172a30;
+
+            Rectangle {
+                width: parent.width;
+                height: parent.height;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: #e2e8f0;
+                border-radius: 16px;
+                clip: true;
+
+                // Block clicks inside card from dismissing backdrop
+                TouchArea {}
+
+                VerticalLayout {
+                    spacing: 0px;
+
+                    // Header band
+                    HorizontalLayout {
+                        padding-left: 22px;
+                        padding-right: 18px;
+                        padding-top: 18px;
+                        padding-bottom: 16px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 36px;
+                                height: 36px;
+                                border-radius: 10px;
+                                background: Theme.accent-soft;
+                                Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 18px;
+                                    height: 18px;
+                                    source: @image-url("../icons/cpu.svg");
+                                    colorize: Theme.accent;
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 3px;
+                                alignment: center;
+                                Text {
+                                    text: Localization.text("Local Model Manager (Whisper GGML / ONNX / Translation)");
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: Localization.text("Download a recommended model or add a Hugging Face repository to use it directly.");
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                border-radius: 8px;
+                                background: ta-close.has-hover ? #f1f5f9 : #ffffff00;
+                                animate background { duration: 100ms; }
+                                ta-close := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.close(); }
+                                }
+                                Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 13px;
+                                    height: 13px;
+                                    source: @image-url("../icons/x-lg.svg");
+                                    colorize: ta-close.has-hover ? Theme.text-primary : Theme.text-muted;
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #eef2f6;
+                    }
+
+                    // Body: segmented tabs + status + model list
+                    VerticalLayout {
+                        vertical-stretch: 1;
+                        padding-left: 22px;
+                        padding-right: 14px;
+                        padding-top: 14px;
+                        padding-bottom: 12px;
+                        spacing: 12px;
+
+                        // Segmented control tab bar (padded right 8px to align with cards)
+                        HorizontalLayout {
+                            padding-right: 8px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 40px;
+                                border-radius: 10px;
+                                background: #f1f5f9;
+                                border-width: 1px;
+                                border-color: #e2e8f0;
+
+                                HorizontalLayout {
+                                    padding: 3px;
+                                    spacing: 3px;
+
+                                    for tab in [
+                                        { idx: 0, label: Localization.text("Speech (Whisper)") },
+                                        { idx: 1, label: Localization.text("Translation") },
+                                        { idx: 2, label: Localization.text("Speaker Model (ONNX)") },
+                                    ]: Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: 32px;
+                                        border-radius: 7px;
+                                        border-width: root.active-tab == tab.idx ? 1px : 0px;
+                                        border-color: #e2e8f0;
+                                        background: root.active-tab == tab.idx
+                                            ? #ffffff
+                                            : (ta-tab.has-hover ? #e2e8f070 : #ffffff00);
+                                        drop-shadow-blur: root.active-tab == tab.idx ? 4px : 0px;
+                                        drop-shadow-offset-y: root.active-tab == tab.idx ? 1px : 0px;
+                                        drop-shadow-color: #0f172a14;
+                                        animate background { duration: 100ms; }
+
+                                        ta-tab := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.active-tab = tab.idx; }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 7px;
+                                            alignment: center;
+
+                                            Rectangle {
+                                                width: 15px;
+                                                height: 32px;
+                                                background: #ffffff00;
+                                                Image {
+                                                    x: 0px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 15px;
+                                                    height: 15px;
+                                                    source: tab.idx == 0
+                                                        ? @image-url("../icons/mic.svg")
+                                                        : (tab.idx == 1
+                                                            ? @image-url("../icons/translate.svg")
+                                                            : @image-url("../icons/user-round.svg"));
+                                                    colorize: root.active-tab == tab.idx ? Theme.accent : #64748b;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: tab.label;
+                                                height: 32px;
+                                                color: root.active-tab == tab.idx ? Theme.text-primary : #475569;
+                                                font-size: 12.5px;
+                                                font-weight: root.active-tab == tab.idx ? 700 : 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.status-message != "": HorizontalLayout {
+                            padding-right: 8px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 8px;
+                                background: #eff6ff;
+                                border-width: 1px;
+                                border-color: #bfdbfe;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+
+                                    Text {
+                                        text: root.status-message;
+                                        color: #1d4ed8;
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+
+                        ListView {
+                            vertical-stretch: 1;
+
+                            for item in (root.active-tab == 0 ? root.speech-models : (root.active-tab == 1 ? root.translation-models : root.speaker-models)): Rectangle {
+                                height: 86px;
+                                background: #ffffff00;
+
+                                // Inner card with 10px bottom spacing and 12px right gutter for scrollbar
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width - 12px;
+                                    height: 76px;
+                                    background: item.active ? #f0f6ff : #ffffff;
+                                    border-width: item.active ? 1.5px : 1px;
+                                    border-color: item.active ? Theme.accent : #e2e8f0;
+                                    border-radius: 12px;
+
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 14px;
+                                        spacing: 14px;
+
+                                        // Left info column
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 6px;
+
+                                            HorizontalLayout {
+                                                spacing: 7px;
+                                                alignment: start;
+
+                                                Text {
+                                                    text: item.name;
+                                                    height: 20px;
+                                                    color: Theme.text-primary;
+                                                    font-size: 13.5px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                if item.badge != "": Rectangle {
+                                                    height: 20px;
+                                                    border-radius: 5px;
+                                                    background: item.active ? #dbeafe : #f1f5f9;
+                                                    HorizontalLayout {
+                                                        padding-left: 7px;
+                                                        padding-right: 7px;
+                                                        alignment: center;
+                                                        Text {
+                                                            text: item.badge;
+                                                            color: item.active ? #1d4ed8 : #475569;
+                                                            font-size: 10.5px;
+                                                            font-weight: 600;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+
+                                                if item.size-label != "": Rectangle {
+                                                    height: 20px;
+                                                    border-radius: 5px;
+                                                    border-width: 1px;
+                                                    border-color: item.active ? #bfdbfe : #e2e8f0;
+                                                    background: #ffffff;
+                                                    HorizontalLayout {
+                                                        padding-left: 7px;
+                                                        padding-right: 7px;
+                                                        alignment: center;
+                                                        Text {
+                                                            text: item.size-label;
+                                                            color: #64748b;
+                                                            font-size: 10.5px;
+                                                            font-weight: 600;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Text {
+                                                text: item.description;
+                                                color: #64748b;
+                                                font-size: 12px;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        // Right action column (fixed width for crisp vertical alignment across rows)
+                                        Rectangle {
+                                            width: 108px;
+                                            height: parent.height;
+                                            background: #ffffff00;
+
+                                            if item.active: Rectangle {
+                                                width: Math.max(84px, active-pill-layout.preferred-width);
+                                                x: parent.width - self.width;
+                                                y: (parent.height - self.height) / 2;
+                                                height: 30px;
+                                                border-radius: 15px;
+                                                background: #dcfce7;
+                                                border-width: 1px;
+                                                border-color: #bbf7d0;
+
+                                                active-pill-layout := HorizontalLayout {
+                                                    padding-left: 11px;
+                                                    padding-right: 12px;
+                                                    spacing: 5px;
+                                                    alignment: center;
+
+                                                    Rectangle {
+                                                        width: 13px;
+                                                        height: 30px;
+                                                        background: #ffffff00;
+                                                        Image {
+                                                            x: 0px;
+                                                            y: (parent.height - self.height) / 2;
+                                                            width: 13px;
+                                                            height: 13px;
+                                                            source: @image-url("../icons/check.svg");
+                                                            colorize: #15803d;
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        text: Localization.text("Active");
+                                                        height: 30px;
+                                                        color: #15803d;
+                                                        font-size: 12px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+
+                                            if !item.active && (item.downloaded || item.builtin): Rectangle {
+                                                x: parent.width - self.width;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 104px;
+                                                height: 34px;
+                                                border-radius: 8px;
+                                                background: ta-use.has-hover ? #1d4ed8 : Theme.accent;
+                                                animate background { duration: 100ms; }
+
+                                                ta-use := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.select-model(item.kind, item.id); }
+                                                }
+
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: center;
+
+                                                    Rectangle {
+                                                        width: 13px;
+                                                        height: 34px;
+                                                        background: #ffffff00;
+                                                        Image {
+                                                            x: 0px;
+                                                            y: (parent.height - self.height) / 2;
+                                                            width: 13px;
+                                                            height: 13px;
+                                                            source: @image-url("../icons/check.svg");
+                                                            colorize: #ffffff;
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        text: Localization.text("Use");
+                                                        height: 34px;
+                                                        color: #ffffff;
+                                                        font-size: 12.5px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+
+                                            if !item.downloaded && !item.builtin: Rectangle {
+                                                x: parent.width - self.width;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 104px;
+                                                height: 34px;
+                                                border-radius: 8px;
+                                                border-width: 1px;
+                                                border-color: #cbd5e1;
+                                                background: ta-dl.has-hover ? #f1f5f9 : #ffffff;
+                                                animate background { duration: 100ms; }
+
+                                                ta-dl := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.download-model(item.kind, item.id); }
+                                                }
+
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    alignment: center;
+
+                                                    Rectangle {
+                                                        width: 13px;
+                                                        height: 34px;
+                                                        background: #ffffff00;
+                                                        Image {
+                                                            x: 0px;
+                                                            y: (parent.height - self.height) / 2;
+                                                            width: 13px;
+                                                            height: 13px;
+                                                            source: @image-url("../icons/file-earmark-arrow-down.svg");
+                                                            colorize: #334155;
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        text: Localization.text("Download");
+                                                        height: 34px;
+                                                        color: #1e293b;
+                                                        font-size: 12px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: #eef2f6;
+                    }
+
+                    // Footer band: Custom Hugging Face model
+                    Rectangle {
+                        background: #f8fafc;
+
+                        VerticalLayout {
+                            padding-left: 22px;
+                            padding-right: 22px;
+                            padding-top: 14px;
+                            padding-bottom: 16px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+
+                                Rectangle {
+                                    width: 14px;
+                                    height: 18px;
+                                    background: #ffffff00;
+                                    Image {
+                                        x: 0px;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 14px;
+                                        height: 14px;
+                                        source: @image-url("../icons/plus.svg");
+                                        colorize: Theme.accent;
+                                    }
+                                }
+
+                                Text {
+                                    text: Localization.text("Add a Custom Hugging Face Model (for active tab)");
+                                    height: 18px;
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                height: 38px;
+
+                                Rectangle {
+                                    horizontal-stretch: 2;
+                                    height: 38px;
+                                    border-radius: 8px;
+                                    border-width: repo-input.has-focus ? 1.5px : 1px;
+                                    border-color: repo-input.has-focus ? Theme.accent : #cbd5e1;
+                                    background: #ffffff;
+                                    drop-shadow-blur: repo-input.has-focus ? 6px : 0px;
+                                    drop-shadow-color: #2868e822;
+                                    animate border-color { duration: 100ms; }
+
+                                    HorizontalLayout {
+                                        padding-left: 11px;
+                                        padding-right: 11px;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            clip: true;
+                                            background: #ffffff00;
+
+                                            if root.custom-repo == "": Text {
+                                                x: 0;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text: Localization.text("Hugging Face repository (e.g. ggerganov/whisper.cpp or file URL)");
+                                                color: #94a3b8;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            repo-input := TextInput {
+                                                x: 0;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text <=> root.custom-repo;
+                                                color: Theme.text-primary;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                selection-background-color: #bfdbfe;
+                                                selection-foreground-color: #0f172a;
+                                                key-pressed(event) => {
+                                                    if event.text == Key.Escape {
+                                                        root.close();
+                                                        return accept;
+                                                    }
+                                                    return reject;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 38px;
+                                    border-radius: 8px;
+                                    border-width: file-input.has-focus ? 1.5px : 1px;
+                                    border-color: file-input.has-focus ? Theme.accent : #cbd5e1;
+                                    background: #ffffff;
+                                    drop-shadow-blur: file-input.has-focus ? 6px : 0px;
+                                    drop-shadow-color: #2868e822;
+                                    animate border-color { duration: 100ms; }
+
+                                    HorizontalLayout {
+                                        padding-left: 11px;
+                                        padding-right: 11px;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            clip: true;
+                                            background: #ffffff00;
+
+                                            if root.custom-filename == "": Text {
+                                                x: 0;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text: Localization.text("File name (e.g. ggml-medium-q5_0.bin)");
+                                                color: #94a3b8;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            file-input := TextInput {
+                                                x: 0;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text <=> root.custom-filename;
+                                                color: Theme.text-primary;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                                selection-background-color: #bfdbfe;
+                                                selection-foreground-color: #0f172a;
+                                                key-pressed(event) => {
+                                                    if event.text == Key.Escape {
+                                                        root.close();
+                                                        return accept;
+                                                    }
+                                                    return reject;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 38px;
+                                    border-radius: 8px;
+                                    background: root.custom-repo == ""
+                                        ? #93c5fd
+                                        : (ta-add.has-hover ? #1d4ed8 : Theme.accent);
+                                    animate background { duration: 100ms; }
+
+                                    ta-add := TouchArea {
+                                        enabled: root.custom-repo != "";
+                                        mouse-cursor: root.custom-repo != "" ? pointer : default;
+                                        clicked => {
+                                            root.add-custom-model(
+                                                root.active-tab == 0 ? "speech" : (root.active-tab == 1 ? "translation" : "speaker"),
+                                                root.custom-repo,
+                                                root.custom-filename
+                                            );
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        spacing: 6px;
+                                        alignment: center;
+
+                                        Rectangle {
+                                            width: 13px;
+                                            height: 38px;
+                                            background: #ffffff00;
+                                            Image {
+                                                x: 0px;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 13px;
+                                                height: 13px;
+                                                source: @image-url("../icons/file-earmark-arrow-down.svg");
+                                                colorize: #ffffff;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: Localization.text("Add & Download");
+                                            height: 38px;
+                                            color: #ffffff;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

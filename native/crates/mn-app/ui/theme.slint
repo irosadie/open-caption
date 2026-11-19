@@ -1,0 +1,72 @@
+export global Theme {
+    out property <color> bg: #ffffff;
+    out property <color> surface: #ffffff;
+    out property <color> surface-alt: #f6f8fb;
+    out property <color> card-border: #dfe2e7;
+    out property <color> divider: #d9dde3;
+    out property <color> text-primary: #101319;
+    out property <color> text-muted: #5e6570;
+    out property <color> accent: #2868e8;
+    out property <color> accent-soft: #e8f1ff;
+    out property <color> accent-id: #2868e8;
+    out property <color> success: #16834a;
+    out property <color> danger: #ef5350;
+    out property <color> warning: #b7791f;
+}
+
+export struct GlossRow {
+    en: string,
+    id: string,
+}
+
+export struct GlossLine {
+    words: [GlossRow],
+}
+
+export struct CaptionRow {
+    id: int,
+    relative-time: string,
+    duration: string,
+    source-language: string,
+    target-language: string,
+    english: string,
+    indonesian: string,
+    speaker-id: string,
+    speaker-label: string,
+    speaker-color: color,
+    has-speaker: bool,
+    low-confidence: bool,
+}
+
+export struct ModelEntryItem {
+    id: string,
+    kind: string,
+    name: string,
+    size-label: string,
+    badge: string,
+    description: string,
+    downloaded: bool,
+    builtin: bool,
+    active: bool,
+}
+
+export struct SessionHistoryItem {
+    id: string,
+    title: string,
+    date-formatted: string,
+    duration-formatted: string,
+    source-language: string,
+    target-language: string,
+    segment-count: int,
+}
+
+export struct HistoryCaptionRow {
+    id: int,
+    time-range: string,
+    duration: string,
+    speaker-label: string,
+    speaker-color: color,
+    has-speaker: bool,
+    english: string,
+    indonesian: string,
+}

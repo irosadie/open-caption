@@ -1,0 +1,53 @@
+import { Theme } from "../theme.slint";
+
+export component LanguagePair inherits HorizontalLayout {
+    in property <string> source: "";
+    in property <string> target: "";
+    in property <color> foreground: Theme.text-muted;
+    in property <color> arrow-color: root.foreground;
+    in property <length> font-size: 12px;
+    in property <int> font-weight: 600;
+    in property <length> arrow-size: 12px;
+    in property <length> pair-spacing: 4px;
+    in property <LayoutAlignment> pair-alignment: LayoutAlignment.start;
+
+    horizontal-stretch: 0;
+    spacing: root.pair-spacing;
+    alignment: root.pair-alignment;
+
+    Text {
+        text: root.source;
+        color: root.foreground;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 0;
+    }
+
+    Rectangle {
+        width: root.arrow-size;
+        min-height: root.arrow-size;
+        horizontal-stretch: 0;
+        background: transparent;
+
+        Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.arrow-size;
+            height: root.arrow-size;
+            source: @image-url("../icons/arrow-right.svg");
+            colorize: root.arrow-color;
+        }
+    }
+
+    Text {
+        text: root.target;
+        color: root.foreground;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 0;
+    }
+}

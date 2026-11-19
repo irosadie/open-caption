@@ -1,0 +1,361 @@
+import { Theme } from "../theme.slint";
+import { SelectBox } from "select_box.slint";
+import { Localization } from "../localization.slint";
+
+export component SpeakerDialog inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> speaker-id: "";
+    in-out property <string> draft-label: "";
+    in property <[string]> merge-targets: [];
+    in-out property <int> merge-target-index: 0;
+
+    callback close();
+    callback save-rename(string, string);
+    callback merge-into(string, int);
+
+    if root.open: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #0f172a66;
+
+        TouchArea {
+            clicked => { root.close(); }
+        }
+
+        Rectangle {
+            width: Math.min(420px, parent.width - 32px);
+            height: card-layout.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: #e2e8f0;
+            border-radius: 16px;
+            drop-shadow-blur: 32px;
+            drop-shadow-offset-y: 12px;
+            drop-shadow-color: #0f172a30;
+
+            // Block clicks inside card from dismissing backdrop
+            TouchArea {}
+
+            card-layout := VerticalLayout {
+                spacing: 0px;
+
+                // Header
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    padding-top: 16px;
+                    padding-bottom: 14px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                border-radius: 9px;
+                                background: Theme.accent-soft;
+                                Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 16px;
+                                    height: 16px;
+                                    source: @image-url("../icons/user-round.svg");
+                                    colorize: Theme.accent;
+                                }
+                            }
+                        }
+                        Text {
+                            text: Localization.text("Edit speaker label");
+                            color: Theme.text-primary;
+                            font-size: 15px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: ta-close.has-hover ? #f1f5f9 : #ffffff00;
+                            animate background { duration: 100ms; }
+                            ta-close := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                            Image {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 12px;
+                                height: 12px;
+                                source: @image-url("../icons/x-lg.svg");
+                                colorize: ta-close.has-hover ? Theme.text-primary : Theme.text-muted;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #eef2f6;
+                }
+
+                // Body
+                VerticalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 18px;
+                    padding-bottom: 18px;
+                    spacing: 16px;
+
+                    // Speaker label input
+                    VerticalLayout {
+                        spacing: 7px;
+
+                        Text {
+                            text: Localization.text("Speaker");
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+
+                        Rectangle {
+                            height: 40px;
+                            border-radius: 9px;
+                            border-width: label-input.has-focus ? 1.5px : 1px;
+                            border-color: label-input.has-focus ? Theme.accent : #cbd5e1;
+                            background: #ffffff;
+                            drop-shadow-blur: label-input.has-focus ? 8px : 0px;
+                            drop-shadow-color: #2868e822;
+                            animate border-color { duration: 100ms; }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 8px;
+                                spacing: 6px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    clip: true;
+                                    background: #ffffff00;
+
+                                    if root.draft-label == "": Text {
+                                        x: 0;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: Localization.text("Speaker name…");
+                                        color: #94a3b8;
+                                        font-size: 14px;
+                                        font-weight: 400;
+                                        vertical-alignment: center;
+                                    }
+
+                                    label-input := TextInput {
+                                        x: 0;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text <=> root.draft-label;
+                                        color: Theme.text-primary;
+                                        font-size: 14px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        selection-background-color: #bfdbfe;
+                                        selection-foreground-color: #0f172a;
+                                        init => {
+                                            self.focus();
+                                        }
+                                        accepted => {
+                                            if root.draft-label != "" {
+                                                root.save-rename(root.speaker-id, root.draft-label);
+                                            }
+                                        }
+                                        key-pressed(event) => {
+                                            if event.text == Key.Escape {
+                                                root.close();
+                                                return accept;
+                                            }
+                                            return reject;
+                                        }
+                                    }
+                                }
+
+                                if root.draft-label != "": VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        border-radius: 11px;
+                                        background: ta-clear.has-hover ? #e2e8f0 : #f1f5f9;
+                                        animate background { duration: 100ms; }
+                                        ta-clear := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.draft-label = "";
+                                                label-input.focus();
+                                            }
+                                        }
+                                        Image {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 9px;
+                                            height: 9px;
+                                            source: @image-url("../icons/x-lg.svg");
+                                            colorize: #64748b;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Optional Merge section
+                    if root.merge-targets.length > 0: VerticalLayout {
+                        spacing: 14px;
+
+                        Rectangle {
+                            height: 1px;
+                            background: #eef2f6;
+                        }
+
+                        VerticalLayout {
+                            spacing: 7px;
+
+                            Text {
+                                text: Localization.text("Or merge into another speaker:");
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                height: 38px;
+
+                                SelectBox {
+                                    horizontal-stretch: 1;
+                                    height: 38px;
+                                    header-title: Localization.text("Target speaker");
+                                    popup-min-width: 240px;
+                                    options: root.merge-targets;
+                                    selected-index <=> root.merge-target-index;
+                                }
+
+                                Rectangle {
+                                    height: 38px;
+                                    min-width: 84px;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: #cbd5e1;
+                                    background: ta-merge.has-hover ? #f1f5f9 : #f8fafc;
+                                    animate background { duration: 100ms; }
+
+                                    ta-merge := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.merge-into(root.speaker-id, root.merge-target-index);
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        alignment: center;
+                                        Text {
+                                            text: Localization.text("Merge");
+                                            color: Theme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #eef2f6;
+                }
+
+                // Footer action bar
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 12px;
+                    padding-bottom: 14px;
+                    alignment: end;
+                    spacing: 8px;
+
+                    Rectangle {
+                        height: 36px;
+                        min-width: 78px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        background: ta-cancel.has-hover ? #f1f5f9 : #ffffff;
+                        animate background { duration: 100ms; }
+
+                        ta-cancel := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close(); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            alignment: center;
+                            Text {
+                                text: Localization.text("Cancel");
+                                color: #334155;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 36px;
+                        min-width: 84px;
+                        border-radius: 8px;
+                        background: root.draft-label == ""
+                            ? #93c5fd
+                            : (ta-save.has-hover ? #1d4ed8 : Theme.accent);
+                        animate background { duration: 100ms; }
+
+                        ta-save := TouchArea {
+                            enabled: root.draft-label != "";
+                            mouse-cursor: root.draft-label != "" ? pointer : default;
+                            clicked => {
+                                root.save-rename(root.speaker-id, root.draft-label);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            alignment: center;
+                            Text {
+                                text: Localization.text("Save");
+                                color: #ffffff;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

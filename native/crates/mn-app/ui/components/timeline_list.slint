@@ -1,0 +1,142 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, CaptionRow } from "../theme.slint";
+import { Localization } from "../localization.slint";
+
+export component TimelineList inherits Rectangle {
+    in property <[CaptionRow]> rows: [];
+    in property <int> total-count: 0;
+    callback speaker-clicked(string, string);
+    callback open-history();
+
+    background: #ffffff00;
+    preferred-height: 360px;
+
+    VerticalLayout {
+        padding-top: 16px;
+        spacing: 10px;
+        HorizontalLayout {
+            height: 36px;
+            alignment: space-between;
+
+            Text {
+                text: Localization.text("Transcript");
+                color: Theme.text-primary;
+                font-size: 28px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+
+            if root.total-count > root.rows.length: HorizontalLayout {
+                spacing: 8px;
+                cross-axis-self-alignment: center;
+
+                Text {
+                    text: Localization.text("Showing latest 300 · All saved");
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: hist-link.preferred-width + 16px;
+                    height: 26px;
+                    border-radius: 6px;
+                    background: ta-open-hist.has-hover ? #eff6ff : #f8fafc;
+                    border-width: 1px;
+                    border-color: ta-open-hist.has-hover ? #bfdbfe : Theme.card-border;
+                    animate background { duration: 100ms; }
+                    animate border-color { duration: 100ms; }
+
+                    ta-open-hist := TouchArea {
+                        clicked => { root.open-history(); }
+                    }
+
+                    hist-link := Text {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        text: Localization.text("View all in History");
+                        color: Theme.accent;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        if root.rows.length == 0: Rectangle {
+            vertical-stretch: 1;
+            background: #ffffff00;
+            Text {
+                x: 0px;
+                y: 8px;
+                text: Localization.text("No transcript yet.");
+                color: #94a3b8;
+                font-size: 15px;
+                vertical-alignment: top;
+            }
+        }
+
+        if root.rows.length > 0: ListView {
+            vertical-stretch: 1;
+            for row in root.rows: Rectangle {
+                height: Math.max(88px, row-body.preferred-height);
+                background: #ffffff00;
+                row-body := VerticalLayout {
+                    width: parent.width;
+                    padding-top: 14px;
+                    padding-bottom: 14px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 20px;
+                        Text {
+                            text: row.relative-time;
+                            width: 72px;
+                            color: Theme.text-muted;
+                            font-size: 15px;
+                            vertical-alignment: top;
+                        }
+                        Rectangle {
+                            width: 1px;
+                            height: 23px;
+                            background: Theme.divider;
+                        }
+                        TouchArea {
+                            width: 100px;
+                            height: 24px;
+                            clicked => {
+                                if row.has-speaker { root.speaker-clicked(row.speaker-id, row.speaker-label); }
+                            }
+                            row-speaker := Text {
+                                width: 100%;
+                                text: (row.has-speaker && row.speaker-label != "") ? row.speaker-label : Localization.text("You");
+                                color: Theme.text-muted;
+                                font-size: 15px;
+                                overflow: elide;
+                                vertical-alignment: top;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 5px;
+                            Text {
+                                text: row.english;
+                                color: Theme.text-primary;
+                                font-size: 21px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: row.indonesian;
+                                color: Theme.accent;
+                                font-size: 18px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.divider; }
+                }
+            }
+        }
+    }
+}

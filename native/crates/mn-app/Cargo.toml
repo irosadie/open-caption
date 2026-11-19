@@ -1,0 +1,37 @@
+[package]
+name = "mn-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "meeting-note-native"
+path = "src/main.rs"
+
+[features]
+default = []
+ct2-translate = ["mn-inference/ct2-translate"]
+
+[dependencies]
+mn-core.workspace = true
+mn-storage.workspace = true
+mn-audio.workspace = true
+mn-inference.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+directories.workspace = true
+slint = { workspace = true, features = ["unstable-winit-030", "raw-window-handle-06"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSWindow", "NSEvent", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes"] }
+raw-window-handle = "0.6"
+
+[build-dependencies]
+slint-build.workspace = true

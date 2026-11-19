@@ -1,0 +1,8 @@
+export global Localization {
+    in-out property <string> locale-code: "en";
+    pure callback translate(string, string) -> string;
+
+    pure public function text(key: string) -> string {
+        return translate(locale-code, key);
+    }
+}

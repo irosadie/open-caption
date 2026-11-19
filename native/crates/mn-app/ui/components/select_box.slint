@@ -1,0 +1,177 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export component SelectBox inherits Rectangle {
+    in property <[string]> options: [];
+    in property <string> selected-value: "";
+    in property <string> header-title: "";
+    in property <int> off-index: -1;
+    in property <string> off-label: "";
+    in property <length> popup-min-width: 240px;
+    in-out property <int> selected-index: 0;
+    callback selected(string);
+
+    property <bool> was-open-on-press: false;
+    property <string> display-text: root.selected-value != ""
+        ? root.selected-value
+        : (root.selected-index >= 0 && root.selected-index < root.options.length
+            ? root.options[root.selected-index]
+            : "");
+
+    height: 40px;
+    background: popup.is-open ? #eff6ff : (ta-trigger.has-hover ? #f8fafc : #ffffff);
+    border-width: 1px;
+    border-color: popup.is-open ? #93c5fd : Theme.card-border;
+    border-radius: 8px;
+    animate background { duration: 100ms; }
+    animate border-color { duration: 100ms; }
+
+    ta-trigger := TouchArea {
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down {
+                root.was-open-on-press = popup.is-open;
+            }
+        }
+        clicked => {
+            if !root.was-open-on-press {
+                popup.show();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: space-between;
+
+        Text {
+            text: root.display-text;
+            color: (root.off-index >= 0 && root.selected-index == root.off-index)
+                ? Theme.text-muted
+                : Theme.text-primary;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        Rectangle {
+            width: 16px;
+            background: #ffffff00;
+            Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 14px;
+                height: 14px;
+                source: popup.is-open
+                    ? @image-url("../icons/chevron-up.svg")
+                    : @image-url("../icons/chevron-down.svg");
+                colorize: popup.is-open ? #2563eb : Theme.text-muted;
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 6px;
+        width: Math.max(root.width, root.popup-min-width);
+        height: Math.min(
+            276px,
+            Math.max(1, root.options.length) * 38px + (root.header-title != "" ? 54px : 18px)
+        );
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            border-radius: 12px;
+            drop-shadow-blur: 18px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #0f172a22;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+
+                if root.header-title != "": HorizontalLayout {
+                    height: 30px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    alignment: space-between;
+                    Text {
+                        text: root.header-title;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.header-title != "": Rectangle {
+                    height: 1px;
+                    background: Theme.divider;
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 2px;
+                        for opt[idx] in root.options: Rectangle {
+                            height: 36px;
+                            border-radius: 8px;
+                            background: idx == root.selected-index
+                                ? #eff6ff
+                                : (ta-opt.has-hover ? #f1f5f9 : #ffffff00);
+
+                            ta-opt := TouchArea {
+                                clicked => {
+                                    root.selected-index = idx;
+                                    popup.close();
+                                    root.selected(opt);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+
+                                Text {
+                                    text: (idx == root.off-index && root.off-label != "")
+                                        ? root.off-label
+                                        : opt;
+                                    color: idx == root.selected-index
+                                        ? #1d4ed8
+                                        : (idx == root.off-index ? Theme.text-muted : Theme.text-primary);
+                                    font-size: 13px;
+                                    font-weight: idx == root.selected-index ? 600 : 400;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+
+                                if idx == root.selected-index: Rectangle {
+                                    width: 16px;
+                                    background: #ffffff00;
+                                    Image {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 14px;
+                                        height: 14px;
+                                        source: @image-url("../icons/check.svg");
+                                        colorize: #2563eb;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

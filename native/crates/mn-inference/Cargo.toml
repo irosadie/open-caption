@@ -1,0 +1,28 @@
+[package]
+name = "mn-inference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+ct2-translate = ["dep:ct2rs"]
+
+[dependencies]
+mn-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+directories.workspace = true
+reqwest.workspace = true
+hf-hub.workspace = true
+ort.workspace = true
+ct2rs = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { workspace = true, features = ["metal"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+whisper-rs.workspace = true

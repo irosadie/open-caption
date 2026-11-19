@@ -1,0 +1,398 @@
+import { Theme, GlossRow, GlossLine } from "../theme.slint";
+import { Localization } from "../localization.slint";
+
+export component CaptionBanner inherits Rectangle {
+    in property <string> source-text: Localization.text("Waiting…");
+    in property <string> translated-text: "";
+    in property <bool> has-live-caption: false;
+    in property <string> timestamp: "--:--";
+    in property <string> speaker-id: "";
+    in property <string> speaker-label: "";
+    in property <color> speaker-color: Theme.accent;
+    in property <bool> has-speaker: false;
+    in-out property <bool> overlay-open: false;
+    in-out property <bool> gloss-enabled: true;
+    in property <[GlossLine]> gloss-lines: [];
+    in property <float> audio-level: 0.0;
+    in property <bool> is-recording: false;
+
+    callback toggle-overlay();
+    callback open-caption-settings();
+    callback toggle-gloss();
+    callback speaker-clicked(string, string);
+    callback banner-width-changed(float);
+
+    // Matches TimelineList left gutter: 72 (time) + 20 + 1 (divider) + 20 + 100 (speaker) + 20 = 233px
+    private property <length> meta-gutter: 233px;
+    private property <length> caption-col-width: Math.max(260px, root.width - root.meta-gutter);
+
+    changed width => {
+        if self.width > 0px {
+            root.banner-width-changed(Math.max(260.0, (self.width - root.meta-gutter) / 1px));
+        }
+    }
+
+    background: #ffffff00;
+    clip: true;
+
+    VerticalLayout {
+        padding-top: 20px;
+        padding-bottom: 18px;
+        spacing: 16px;
+
+        HorizontalLayout {
+            height: 36px;
+            alignment: space-between;
+            Text {
+                text: Localization.text("Live caption");
+                color: Theme.text-primary;
+                font-size: 28px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: 20px;
+                cross-axis-self-alignment: center;
+
+                // Floating Caption
+                HorizontalLayout {
+                    spacing: 10px;
+                    cross-axis-self-alignment: center;
+
+                    Text {
+                        text: Localization.text("Floating caption");
+                        color: root.overlay-open ? Theme.accent : Theme.text-muted;
+                        font-size: 15px;
+                        font-weight: root.overlay-open ? 600 : 400;
+                        vertical-alignment: center;
+                    }
+
+                    TouchArea {
+                        width: 60px;
+                        height: 32px;
+                        clicked => { root.toggle-overlay(); }
+                        Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            background: root.overlay-open ? Theme.accent : #e1e3e7;
+                            border-radius: 16px;
+                            animate background { duration: 150ms; }
+                            Rectangle {
+                                x: root.overlay-open ? 31px : 3px;
+                                y: 3px;
+                                width: 26px;
+                                height: 26px;
+                                border-radius: 13px;
+                                background: #ffffff;
+                                animate x { duration: 150ms; easing: ease-out; }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 64px;
+                        height: 28px;
+                        border-radius: 6px;
+                        background: ta-cap-opt.has-hover ? #f1f5f9 : #ffffff00;
+                        animate background { duration: 100ms; }
+                        ta-cap-opt := TouchArea {
+                            clicked => { root.open-caption-settings(); }
+                        }
+                        Text {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            text: Localization.text("Settings");
+                            color: ta-cap-opt.has-hover ? Theme.accent : #64748b;
+                            font-size: 12px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    height: 28px;
+                    background: Theme.divider;
+                }
+
+                // Word translations
+                HorizontalLayout {
+                    spacing: 10px;
+                    cross-axis-self-alignment: center;
+                    Text {
+                        text: Localization.text("Word translations");
+                        color: root.gloss-enabled ? Theme.accent : Theme.text-muted;
+                        font-size: 15px;
+                        font-weight: root.gloss-enabled ? 600 : 400;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        width: 60px;
+                        height: 32px;
+                        clicked => { root.toggle-gloss(); }
+                        Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            background: root.gloss-enabled ? Theme.accent : #e1e3e7;
+                            border-radius: 16px;
+                            animate background { duration: 150ms; }
+                            Rectangle {
+                                x: root.gloss-enabled ? 31px : 3px;
+                                y: 3px;
+                                width: 26px;
+                                height: 26px;
+                                border-radius: 13px;
+                                background: #ffffff;
+                                animate x { duration: 150ms; easing: ease-out; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clean 3-column grid aligned straight with TimelineList below:
+        // [Timestamp 72px] | [Speaker 100px] [Live caption content]
+        HorizontalLayout {
+            spacing: 20px;
+
+            // Column 1: Timestamp + subtle recording waveform underneath
+            VerticalLayout {
+                width: 72px;
+                padding-top: 6px;
+                spacing: 8px;
+                alignment: start;
+
+                Text {
+                    text: root.timestamp;
+                    color: Theme.text-muted;
+                    font-size: 15px;
+                    vertical-alignment: top;
+                }
+
+                if root.is-recording || root.audio-level > 0.02: HorizontalLayout {
+                    alignment: start;
+                    height: 16px;
+                    spacing: 2.5px;
+                    opacity: root.audio-level > 0.03 ? 0.95 : 0.45;
+                    animate opacity { duration: 160ms; }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 2.5px;
+                            height: 3.5px + Math.min(1.0, root.audio-level) * 5px;
+                            border-radius: 1.25px;
+                            background: Theme.accent;
+                            animate height { duration: 90ms; easing: ease-out; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 2.5px;
+                            height: 4.5px + Math.min(1.0, root.audio-level) * 8.5px;
+                            border-radius: 1.25px;
+                            background: Theme.accent;
+                            animate height { duration: 90ms; easing: ease-out; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 2.5px;
+                            height: 5.5px + Math.min(1.0, root.audio-level) * 10px;
+                            border-radius: 1.25px;
+                            background: Theme.accent;
+                            animate height { duration: 90ms; easing: ease-out; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 2.5px;
+                            height: 4.5px + Math.min(1.0, root.audio-level) * 7.5px;
+                            border-radius: 1.25px;
+                            background: Theme.accent;
+                            animate height { duration: 90ms; easing: ease-out; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 2.5px;
+                            height: 3.5px + Math.min(1.0, root.audio-level) * 4.5px;
+                            border-radius: 1.25px;
+                            background: Theme.accent;
+                            animate height { duration: 90ms; easing: ease-out; }
+                        }
+                    }
+                }
+            }
+
+            // Vertical hairline divider aligned with TimelineList
+            VerticalLayout {
+                padding-top: 6px;
+                alignment: start;
+                Rectangle {
+                    width: 1px;
+                    height: 23px;
+                    background: Theme.divider;
+                }
+            }
+
+            // Column 2: Speaker label (fixed 100px, aligned with TimelineList)
+            VerticalLayout {
+                width: 100px;
+                padding-top: 6px;
+                alignment: start;
+
+                TouchArea {
+                    width: 100px;
+                    height: 24px;
+                    clicked => {
+                        if root.has-speaker { root.speaker-clicked(root.speaker-id, root.speaker-label); }
+                    }
+                    Text {
+                        width: 100%;
+                        text: (root.has-speaker && root.speaker-label != "") ? root.speaker-label : Localization.text("You");
+                        color: Theme.text-muted;
+                        font-size: 15px;
+                        overflow: elide;
+                        vertical-alignment: top;
+                    }
+                }
+            }
+
+            // Column 3: Live caption content
+            // Compact idle state: single clean line, no empty divider or blank translation box
+            if !root.has-live-caption: VerticalLayout {
+                width: root.caption-col-width;
+                padding-top: 1px;
+                alignment: start;
+
+                Text {
+                    width: root.caption-col-width;
+                    text: Localization.text("Waiting…");
+                    color: #94a3b8;
+                    font-size: 24px;
+                    font-weight: 500;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Active live caption: auto-fit height with smooth scroll cap for long utterances
+            if root.has-live-caption: flick := Flickable {
+                width: root.caption-col-width;
+                height: Math.min(240px, caption-body.preferred-height);
+                content-width: root.caption-col-width;
+                content-height: caption-body.preferred-height;
+                animate height { duration: 120ms; easing: ease-out; }
+
+                caption-body := VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: root.caption-col-width;
+                    spacing: 10px;
+
+                    if root.gloss-enabled && root.gloss-lines.length > 0: VerticalLayout {
+                        width: root.caption-col-width;
+                        spacing: 6px;
+
+                        for line in root.gloss-lines: HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+
+                            for word in line.words: Rectangle {
+                                width: Math.max(en-txt.preferred-width, id-txt.preferred-width) + 2px;
+                                height: word-col.preferred-height;
+                                background: ta-word.has-hover ? #f4f7fb : #ffffff00;
+                                border-radius: 5px;
+                                animate background { duration: 100ms; }
+
+                                ta-word := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                }
+
+                                word-col := VerticalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    padding-left: 1px;
+                                    padding-right: 1px;
+                                    padding-top: 1px;
+                                    padding-bottom: 1px;
+                                    spacing: 1px;
+                                    alignment: start;
+
+                                    en-txt := Text {
+                                        text: word.en;
+                                        color: Theme.text-primary;
+                                        font-size: 26px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    id-txt := Text {
+                                        text: word.id;
+                                        color: Theme.accent;
+                                        font-size: 13px;
+                                        font-weight: 500;
+                                        height: 18px;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: center;
+                                        opacity: word.id != "" ? 1.0 : 0.0;
+                                        animate opacity { duration: 140ms; easing: ease-out; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !root.gloss-enabled || root.gloss-lines.length == 0: Text {
+                        width: root.caption-col-width;
+                        text: root.source-text;
+                        color: Theme.text-primary;
+                        font-size: 26px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+
+                    // Hairline divider with subtle audio-reactive accent bar
+                    Rectangle {
+                        width: root.caption-col-width;
+                        height: 1.5px;
+                        background: #e8edf5;
+                        border-radius: 1px;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: Math.min(parent.width, Math.max(96px, parent.width * (0.22 + 0.45 * Math.min(1.0, root.audio-level))));
+                            height: 1.5px;
+                            border-radius: 1px;
+                            background: Theme.accent;
+                            opacity: 0.75;
+                            animate width { duration: 180ms; easing: ease-out; }
+                        }
+                    }
+
+                    // Full-sentence translation beneath divider (fixed min-height prevents layout bounce)
+                    Text {
+                        width: root.caption-col-width;
+                        text: root.translated-text;
+                        color: #475569;
+                        font-size: 17px;
+                        font-weight: 400;
+                        wrap: word-wrap;
+                        min-height: 24px;
+                        opacity: root.translated-text != "" ? 1.0 : 0.0;
+                        animate opacity { duration: 160ms; easing: ease-out; }
+                    }
+                }
+            }
+        }
+    }
+}

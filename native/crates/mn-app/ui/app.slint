@@ -1,0 +1,1184 @@
+import { Button, ScrollView, Palette } from "std-widgets.slint";
+import { Localization } from "localization.slint";
+import { Theme, GlossRow, GlossLine, CaptionRow, ModelEntryItem, SessionHistoryItem, HistoryCaptionRow } from "theme.slint";
+import { CaptionBanner } from "components/caption_banner.slint";
+import { TimelineList } from "components/timeline_list.slint";
+import { SpeakerDialog } from "components/speaker_dialog.slint";
+import { ModelManagerModal } from "components/model_manager.slint";
+import { OverlayHudWindow } from "components/overlay_hud.slint";
+import { SettingsView, ToggleSwitch } from "components/settings_view.slint";
+import { HistoriesView } from "components/histories_view.slint";
+import { LanguagePair } from "components/language_pair.slint";
+
+export { OverlayHudWindow, GlossRow, GlossLine, CaptionRow, ModelEntryItem, SessionHistoryItem, HistoryCaptionRow, Localization }
+
+component MiniLevelMeter inherits Rectangle {
+    in property <float> level: 0.0;
+    in property <bool> active: false;
+    in property <color> soft-color: #0ea5e9;   // Pelan (biru)
+    in property <color> mid-color: #10b981;    // Sedang/Normal (hijau)
+    in property <color> loud-color: #f59e0b;   // Kuat (oranye)
+    in property <color> peak-color: #ef4444;   // Sangat kuat / peak (merah)
+
+    width: 23px;
+    height: 18px;
+    background: #ffffff00;
+
+    HorizontalLayout {
+        spacing: 2px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                property <bool> lit: root.active && root.level >= 0.03;
+                width: 3px;
+                height: lit ? 6px : 4px;
+                border-radius: 1.5px;
+                background: !root.active ? #e2e8f0 : (lit ? (root.level < 0.36 ? root.soft-color : root.mid-color) : #cbd5e1);
+                animate height { duration: 75ms; easing: ease-out; }
+                animate background { duration: 75ms; }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                property <bool> lit: root.active && root.level >= 0.18;
+                width: 3px;
+                height: lit ? 9px : 4px;
+                border-radius: 1.5px;
+                background: !root.active ? #e2e8f0 : (lit ? (root.level < 0.36 ? root.soft-color : root.mid-color) : #cbd5e1);
+                animate height { duration: 75ms; easing: ease-out; }
+                animate background { duration: 75ms; }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                property <bool> lit: root.active && root.level >= 0.36;
+                width: 3px;
+                height: lit ? 13px : 4px;
+                border-radius: 1.5px;
+                background: !root.active ? #e2e8f0 : (lit ? root.mid-color : #cbd5e1);
+                animate height { duration: 75ms; easing: ease-out; }
+                animate background { duration: 75ms; }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                property <bool> lit: root.active && root.level >= 0.62;
+                width: 3px;
+                height: lit ? 16px : 4px;
+                border-radius: 1.5px;
+                background: !root.active ? #e2e8f0 : (lit ? root.loud-color : #cbd5e1);
+                animate height { duration: 75ms; easing: ease-out; }
+                animate background { duration: 75ms; }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                property <bool> lit: root.active && root.level >= 0.82;
+                width: 3px;
+                height: lit ? 12px : 4px;
+                border-radius: 1.5px;
+                background: !root.active ? #e2e8f0 : (lit ? root.peak-color : #cbd5e1);
+                animate height { duration: 75ms; easing: ease-out; }
+                animate background { duration: 75ms; }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Meeting Notes";
+    preferred-width: 1440px;
+    preferred-height: 1000px;
+    min-width: 920px;
+    min-height: 700px;
+    background: Theme.bg;
+    init => {
+        Palette.color-scheme = ColorScheme.light;
+    }
+
+    in property <bool> is-recording: false;
+    in-out property <bool> mic-check-active: false;
+    in property <float> audio-level: 0.0;
+    in property <float> system-audio-level: 0.0;
+    in property <float> mic-level: 0.0;
+    in-out property <bool> noise-canceling-enabled: true;
+    in property <string> active-models-text: "Whisper · Online · Speaker Auto";
+    in-out property <string> notification-text: "";
+    in-out property <string> settings-status-text: "";
+    in-out property <bool> settings-status-is-error: false;
+    in-out property <int> interface-language-index: 0;
+
+    in property <[string]> primary-devices: [];
+    in-out property <int> primary-device-index: 0;
+    in property <[string]> secondary-devices: ["Secondary microphone: Off"];
+    in-out property <int> secondary-device-index: 0;
+    in property <[string]> language-options: ["English", "Indonesian", "Japanese", "Chinese (Simplified)", "Spanish", "French", "German", "Korean", "Arabic", "Auto detect"];
+    in-out property <int> source-lang-index: 0;
+    in-out property <int> target-lang-index: 1;
+    in-out property <int> recording-seconds: 0;
+    out property <string> recording-time:
+        two-digit(Math.floor(root.recording-seconds / 3600)) + ":" +
+        two-digit(Math.floor(Math.mod(root.recording-seconds, 3600) / 60)) + ":" +
+        two-digit(Math.mod(root.recording-seconds, 60));
+
+    in property <string> live-source-text: Localization.text("Waiting…");
+    in property <string> live-translated-text: "";
+    in property <bool> live-has-caption: false;
+    in property <string> live-timestamp: "--:--";
+    in property <string> live-speaker-id: "";
+    in property <string> live-speaker-label: "";
+    in property <color> live-speaker-color: Theme.accent;
+    in property <bool> live-has-speaker: false;
+    in-out property <bool> gloss-enabled: true;
+    changed gloss-enabled => { root.overlay-settings-changed(); }
+    changed is-recording => { root.overlay-settings-changed(); }
+    in property <[GlossLine]> live-gloss-lines: [];
+    in property <[CaptionRow]> timeline-rows: [];
+    in property <int> timeline-total-count: 0;
+
+    in-out property <bool> speaker-dialog-open: false;
+    in-out property <string> editing-speaker-id: "";
+    in-out property <string> editing-speaker-label: "";
+    in-out property <[string]> merge-target-labels: [];
+    in-out property <int> merge-target-index: 0;
+    in-out property <bool> model-modal-open: false;
+    in property <[ModelEntryItem]> speech-models: [];
+    in property <[ModelEntryItem]> translation-models: [];
+    in property <[ModelEntryItem]> speaker-models: [];
+    in property <string> model-status-message: "";
+    in-out property <bool> overlay-open: false;
+    in-out property <bool> settings-page-open: false;
+    in-out property <bool> histories-page-open: false;
+    in-out property <int> settings-tab: 0;
+    in-out property <int> active-popover: 0; // 0: none, 1: system audio, 2: microphone, 3: languages
+
+    in property <[SessionHistoryItem]> history-sessions: [];
+    in-out property <int> history-session-page: 1;
+    in property <int> history-session-total-pages: 1;
+    in property <int> history-session-total-count: 0;
+    in property <string> history-session-range-text: "";
+    in-out property <string> history-selected-session-id: "";
+    in property <string> history-selected-title: "";
+    in property <string> history-selected-date: "";
+    in property <string> history-selected-duration: "";
+    in property <string> history-selected-source-language: "";
+    in property <string> history-selected-target-language: "";
+    in property <string> history-selected-caption-count: "";
+    in property <[HistoryCaptionRow]> history-captions: [];
+    in-out property <int> history-caption-page: 1;
+    in property <int> history-caption-total-pages: 1;
+    in property <string> history-caption-range-text: "";
+    in-out property <int> history-vtt-mode: 0;
+    in-out property <string> history-status-message: "";
+
+    out property <string> primary-device-label: primary-devices.length > 0 && primary-device-index >= 0 && primary-device-index < primary-devices.length ? primary-devices[primary-device-index] : "macOS";
+    out property <string> secondary-device-label: secondary-device-index > 0 && secondary-device-index < secondary-devices.length ? secondary-devices[secondary-device-index] : Localization.text("Off");
+    out property <string> source-language-label: source-lang-index >= 0 && source-lang-index < language-options.length ? language-options[source-lang-index] : "English";
+    out property <string> target-language-label: target-lang-index >= 0 && target-lang-index < language-options.length ? language-options[target-lang-index] : "Indonesian";
+
+    callback toggle-recording();
+    callback export-notes();
+    callback clear-session();
+    callback devices-changed();
+    callback toggle-mic-check(bool);
+    callback toggle-noise-canceling(bool);
+    callback languages-changed(int, int);
+    callback interface-language-changed(int);
+    callback overlay-settings-changed();
+    callback caption-banner-width-changed(float);
+    callback toggle-overlay();
+    callback open-models();
+    callback refresh-devices();
+    callback speaker-badge-clicked(string, string);
+    callback save-speaker-rename(string, string);
+    callback merge-speaker(string, int);
+    callback select-model(string, string);
+    callback download-model(string, string);
+    callback add-custom-model(string, string, string);
+    callback open-histories();
+    callback select-history-session(string);
+    callback change-history-session-page(int);
+    callback change-history-caption-page(int);
+    callback export-history-vtt(string, int);
+    callback rename-history-session(string, string);
+    callback delete-history-session(string);
+
+    function two-digit(value: int) -> string {
+        return (value < 10 ? "0" : "") + value.to-string-unlocalized();
+    }
+
+    Timer {
+        interval: 1s;
+        running: root.is-recording;
+        triggered() => { root.recording-seconds += 1; }
+    }
+
+    Rectangle {
+        background: Theme.bg;
+
+        if !root.settings-page-open && !root.histories-page-open: VerticalLayout {
+            padding-left: 40px;
+            padding-right: 40px;
+            padding-top: 28px;
+            padding-bottom: 28px;
+            spacing: 0;
+
+            // --- Header Bar ---
+            Rectangle {
+                height: 64px;
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    // Left: App title + status
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 18px;
+                            Text { text: "Meeting Notes"; color: Theme.text-primary; font-size: 28px; font-weight: 700; vertical-alignment: center; }
+                            Rectangle { width: 1px; height: 28px; background: Theme.divider; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 10px; height: 10px; border-radius: 5px;
+                                    background: root.is-recording ? Theme.danger : #aeb4bd;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                Text { text: root.is-recording ? Localization.text("Recording") : Localization.text("Ready"); color: Theme.text-primary; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                                Text { text: "•"; color: Theme.text-muted; font-size: 16px; vertical-alignment: center; }
+                                Text { text: root.recording-time; color: Theme.text-primary; font-size: 16px; vertical-alignment: center; }
+                            }
+                        }
+                    }
+
+                    // Right: Actions (New meeting + History + Record)
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 12px;
+
+                            Rectangle {
+                                property <bool> can-reset: root.is-recording || root.timeline-total-count > 0 || root.live-has-caption || root.recording-seconds > 0;
+                                width: 148px; height: 44px;
+                                background: can-reset && ta-new.has-hover ? #f1f5f9 : #ffffff;
+                                border-width: 1px; border-color: Theme.card-border; border-radius: 10px;
+                                opacity: can-reset ? 1.0 : 0.45;
+                                animate background { duration: 100ms; }
+                                ta-new := TouchArea {
+                                    enabled: can-reset;
+                                    clicked => {
+                                        root.active-popover = 0;
+                                        root.clear-session();
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 14px; padding-right: 14px; spacing: 8px; alignment: center;
+                                    Rectangle {
+                                        width: 16px; background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: @image-url("icons/plus.svg");
+                                            width: 16px; height: 16px;
+                                            colorize: #475569;
+                                        }
+                                    }
+                                    Text { text: Localization.text("New meeting"); color: Theme.text-primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 136px; height: 44px;
+                                background: ta-hist.has-hover ? #f1f5f9 : #ffffff;
+                                border-width: 1px; border-color: Theme.card-border; border-radius: 10px;
+                                animate background { duration: 100ms; }
+                                ta-hist := TouchArea {
+                                    clicked => {
+                                        root.active-popover = 0;
+                                        root.histories-page-open = true;
+                                        root.open-histories();
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 14px; padding-right: 14px; spacing: 8px; alignment: center;
+                                    Rectangle {
+                                        width: 18px; background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                            source: @image-url("icons/clock-history.svg");
+                                            width: 16px; height: 16px;
+                                            colorize: #475569;
+                                        }
+                                    }
+                                    Text { text: Localization.text("History"); color: Theme.text-primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
+                                }
+                            }
+
+                            TouchArea {
+                                width: 195px; height: 44px;
+                                clicked => {
+                                    if !root.is-recording { root.recording-seconds = 0; }
+                                    root.toggle-recording();
+                                }
+                                Rectangle {
+                                    width: parent.width; height: parent.height; background: Theme.accent; border-radius: 10px;
+                                    HorizontalLayout {
+                                        padding-left: 18px; padding-right: 18px; spacing: 10px; alignment: center;
+                                        if root.is-recording: Rectangle {
+                                            width: 16px; background: #ffffff00;
+                                            Image {
+                                                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                                source: @image-url("icons/stop-fill.svg");
+                                                width: 14px; height: 14px;
+                                            }
+                                        }
+                                        if !root.is-recording: Rectangle {
+                                            width: 18px; background: #ffffff00;
+                                            Image {
+                                                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                                source: @image-url("icons/mic.svg");
+                                                width: 16px; height: 16px;
+                                                colorize: #ffffff;
+                                            }
+                                        }
+                                        Text { text: root.is-recording ? Localization.text("Stop recording") : Localization.text("Start recording"); color: #ffffff; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            // --- Sub-Header Devices & Controls Bar (Rata Tengah) ---
+            Rectangle {
+                height: 56px;
+                background: #ffffff00;
+
+                HorizontalLayout {
+                    spacing: 14px;
+
+                    // 1. System audio
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 300px; height: 38px;
+                            border-radius: 8px;
+                            background: root.active-popover == 1 ? #eff6ff : (ta-sa.has-hover ? #f1f5f9 : #ffffff00);
+                            animate background { duration: 100ms; }
+                            ta-sa := TouchArea {
+                                clicked => { root.active-popover = root.active-popover == 1 ? 0 : 1; }
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 10px; spacing: 8px;
+                                Rectangle {
+                                    width: 20px; background: #ffffff00;
+                                    Image {
+                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                        source: @image-url("icons/volume-up.svg");
+                                        width: 18px; height: 18px;
+                                        colorize: #2563eb;
+                                    }
+                                }
+                                Text { text: Localization.text("System audio:"); color: Theme.text-muted; font-size: 14px; vertical-alignment: center; }
+                                Text { text: root.primary-device-label; color: Theme.text-primary; font-size: 14px; font-weight: 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    MiniLevelMeter {
+                                        level: root.system-audio-level;
+                                        active: root.is-recording;
+                                    }
+                                }
+                                Rectangle {
+                                    width: 16px;
+                                    background: #ffffff00;
+                                    Image {
+                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                        source: root.active-popover == 1 ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
+                                        width: 14px; height: 14px;
+                                        colorize: root.active-popover == 1 ? #2563eb : Theme.text-muted;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Divider 1
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 1px; height: 22px; background: Theme.divider; }
+                    }
+
+                    // 2. Microphone
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 300px; height: 38px;
+                            border-radius: 8px;
+                            background: root.active-popover == 2 ? #eff6ff : (ta-mic.has-hover ? #f1f5f9 : #ffffff00);
+                            animate background { duration: 100ms; }
+                            ta-mic := TouchArea {
+                                clicked => { root.active-popover = root.active-popover == 2 ? 0 : 2; }
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 10px; spacing: 8px;
+                                Rectangle {
+                                    width: 20px; background: #ffffff00;
+                                    Image {
+                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                        source: @image-url("icons/mic.svg");
+                                        width: 18px; height: 18px;
+                                        colorize: root.secondary-device-index > 0 ? #2563eb : #94a3b8;
+                                    }
+                                }
+                                Text { text: Localization.text("Microphone:"); color: Theme.text-muted; font-size: 14px; vertical-alignment: center; }
+                                Text { text: root.secondary-device-label; color: root.secondary-device-index > 0 ? Theme.text-primary : Theme.text-muted; font-size: 14px; font-weight: 500; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    MiniLevelMeter {
+                                        level: root.mic-level;
+                                        active: root.is-recording && root.secondary-device-index > 0;
+                                    }
+                                }
+                                Rectangle {
+                                    width: 16px;
+                                    background: #ffffff00;
+                                    Image {
+                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                        source: root.active-popover == 2 ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
+                                        width: 14px; height: 14px;
+                                        colorize: root.active-popover == 2 ? #2563eb : Theme.text-muted;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Divider 2
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 1px; height: 22px; background: Theme.divider; }
+                    }
+
+                    // 3. Languages
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 280px; height: 38px;
+                            border-radius: 8px;
+                            background: root.active-popover == 3 ? #eff6ff : (ta-lang.has-hover ? #f1f5f9 : #ffffff00);
+                            animate background { duration: 100ms; }
+                            ta-lang := TouchArea {
+                                clicked => { root.active-popover = root.active-popover == 3 ? 0 : 3; }
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 10px; spacing: 8px;
+                                Rectangle {
+                                    width: 20px; background: #ffffff00;
+                                    Image {
+                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                        source: @image-url("icons/translate.svg");
+                                        width: 18px; height: 18px;
+                                        colorize: #2563eb;
+                                    }
+                                }
+                                LanguagePair {
+                                    source: root.source-language-label;
+                                    target: root.target-language-label;
+                                    foreground: Theme.text-primary;
+                                    arrow-color: Theme.text-muted;
+                                    font-size: 14px;
+                                    font-weight: 500;
+                                    arrow-size: 14px;
+                                    pair-spacing: 6px;
+                                }
+                                Rectangle { horizontal-stretch: 1; background: #ffffff00; }
+                                Rectangle {
+                                    width: 16px;
+                                    background: #ffffff00;
+                                    Image {
+                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                        source: root.active-popover == 3 ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
+                                        width: 14px; height: 14px;
+                                        colorize: root.active-popover == 3 ? #2563eb : Theme.text-muted;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: #ffffff00; }
+
+                    // 4. Settings
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 110px; height: 38px;
+                            border-radius: 8px;
+                            background: ta-set.has-hover ? #f1f5f9 : #ffffff00;
+                            animate background { duration: 100ms; }
+                            ta-set := TouchArea {
+                                clicked => {
+                                    root.active-popover = 0;
+                                    root.settings-tab = 0;
+                                    root.settings-status-text = "";
+                                    root.settings-status-is-error = false;
+                                    root.settings-page-open = true;
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 8px; spacing: 8px; alignment: end;
+                                Rectangle {
+                                    width: 20px; background: #ffffff00;
+                                    Image {
+                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                        source: @image-url("icons/gear.svg");
+                                        width: 18px; height: 18px;
+                                        colorize: #475569;
+                                    }
+                                }
+                                Text { text: Localization.text("Settings"); color: Theme.text-primary; font-size: 14px; font-weight: 500; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            CaptionBanner {
+                horizontal-stretch: 1;
+                vertical-stretch: 0;
+                source-text: root.live-source-text;
+                translated-text: root.live-translated-text;
+                has-live-caption: root.live-has-caption;
+                timestamp: root.live-timestamp;
+                speaker-id: root.live-speaker-id;
+                speaker-label: root.live-speaker-label;
+                speaker-color: root.live-speaker-color;
+                has-speaker: root.live-has-speaker;
+                overlay-open: root.overlay-open;
+                gloss-enabled: root.gloss-enabled;
+                gloss-lines: root.live-gloss-lines;
+                audio-level: root.audio-level;
+                is-recording: root.is-recording;
+                toggle-overlay => { root.toggle-overlay(); }
+                open-caption-settings => {
+                    root.active-popover = 0;
+                    root.settings-tab = 2;
+                    root.settings-status-text = "";
+                    root.settings-status-is-error = false;
+                    root.settings-page-open = true;
+                }
+                toggle-gloss => { root.gloss-enabled = !root.gloss-enabled; }
+                speaker-clicked(id, lbl) => { root.speaker-badge-clicked(id, lbl); }
+                banner-width-changed(width-px) => { root.caption-banner-width-changed(width-px); }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            TimelineList {
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                rows: root.timeline-rows;
+                total-count: root.timeline-total-count;
+                speaker-clicked(id, lbl) => { root.speaker-badge-clicked(id, lbl); }
+                open-history => {
+                    root.active-popover = 0;
+                    root.histories-page-open = true;
+                    root.open-histories();
+                }
+            }
+        }
+
+        // --- Inline Dropdown Popovers (System Audio / Microphone / Languages) ---
+        if !root.settings-page-open && !root.histories-page-open && root.active-popover > 0: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000000;
+
+            TouchArea {
+                clicked => { root.active-popover = 0; }
+            }
+
+            // Popover 1: System Audio
+            if root.active-popover == 1: Rectangle {
+                x: 40px;
+                y: 146px;
+                width: 340px;
+                height: Math.min(280px, root.primary-devices.length * 38px + 54px);
+                background: #ffffff;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                border-radius: 12px;
+                drop-shadow-blur: 18px;
+                drop-shadow-offset-y: 6px;
+                drop-shadow-color: #0f172a22;
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        height: 30px;
+                        padding-left: 8px;
+                        padding-right: 4px;
+                        alignment: space-between;
+                        Text {
+                            text: Localization.text("System audio source");
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 26px;
+                            height: 26px;
+                            border-radius: 6px;
+                            background: ta-ref-sa.has-hover ? #f1f5f9 : #ffffff00;
+                            ta-ref-sa := TouchArea {
+                                clicked => { root.refresh-devices(); }
+                            }
+                            Image {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/refresh.svg");
+                                colorize: #475569;
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 2px;
+                            for dev[idx] in root.primary-devices: Rectangle {
+                                height: 36px;
+                                border-radius: 8px;
+                                background: idx == root.primary-device-index ? #eff6ff : (ta-p1.has-hover ? #f1f5f9 : #ffffff00);
+                                ta-p1 := TouchArea {
+                                    clicked => {
+                                        root.primary-device-index = idx;
+                                        root.active-popover = 0;
+                                        root.devices-changed();
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: dev;
+                                        color: idx == root.primary-device-index ? #1d4ed8 : Theme.text-primary;
+                                        font-size: 13px;
+                                        font-weight: idx == root.primary-device-index ? 600 : 400;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    if idx == root.primary-device-index: Rectangle {
+                                        width: 16px;
+                                        background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 14px;
+                                            height: 14px;
+                                            source: @image-url("icons/check.svg");
+                                            colorize: #2563eb;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Popover 2: Microphone
+            if root.active-popover == 2: Rectangle {
+                x: 369px;
+                y: 146px;
+                width: 340px;
+                height: Math.min(320px, root.secondary-devices.length * 38px + 94px);
+                background: #ffffff;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                border-radius: 12px;
+                drop-shadow-blur: 18px;
+                drop-shadow-offset-y: 6px;
+                drop-shadow-color: #0f172a22;
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        height: 30px;
+                        padding-left: 8px;
+                        padding-right: 4px;
+                        alignment: space-between;
+                        Text {
+                            text: Localization.text("Microphone input");
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 26px;
+                            height: 26px;
+                            border-radius: 6px;
+                            background: ta-ref-mic.has-hover ? #f1f5f9 : #ffffff00;
+                            ta-ref-mic := TouchArea {
+                                clicked => { root.refresh-devices(); }
+                            }
+                            Image {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/refresh.svg");
+                                colorize: #475569;
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 2px;
+                            for dev[idx] in root.secondary-devices: Rectangle {
+                                height: 36px;
+                                border-radius: 8px;
+                                background: idx == root.secondary-device-index ? #eff6ff : (ta-p2.has-hover ? #f1f5f9 : #ffffff00);
+                                ta-p2 := TouchArea {
+                                    clicked => {
+                                        root.secondary-device-index = idx;
+                                        root.active-popover = 0;
+                                        root.devices-changed();
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: idx == 0 ? Localization.text("Off (No microphone)") : dev;
+                                        color: idx == root.secondary-device-index ? #1d4ed8 : (idx == 0 ? Theme.text-muted : Theme.text-primary);
+                                        font-size: 13px;
+                                        font-weight: idx == root.secondary-device-index ? 600 : 400;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    if idx == root.secondary-device-index: Rectangle {
+                                        width: 16px;
+                                        background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 14px;
+                                            height: 14px;
+                                            source: @image-url("icons/check.svg");
+                                            colorize: #2563eb;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    HorizontalLayout {
+                        height: 36px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        alignment: space-between;
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: Localization.text("Noise canceling");
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 500;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                checked <=> root.noise-canceling-enabled;
+                                toggled(val) => { root.toggle-noise-canceling(val); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Popover 3: Languages
+            if root.active-popover == 3: Rectangle {
+                x: Math.min(698px, parent.width - 480px);
+                y: 146px;
+                width: 440px;
+                height: 316px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                border-radius: 12px;
+                drop-shadow-blur: 18px;
+                drop-shadow-offset-y: 6px;
+                drop-shadow-color: #0f172a22;
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        height: 30px;
+                        padding-left: 6px;
+                        padding-right: 4px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 0px;
+                            alignment: start;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: Localization.text("Languages") + " (";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            LanguagePair {
+                                source: root.source-language-label;
+                                target: root.target-language-label;
+                                foreground: Theme.text-muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                                arrow-size: 11px;
+                                pair-spacing: 4px;
+                            }
+                            Text {
+                                text: ")";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Rectangle {
+                                width: 68px;
+                                height: 26px;
+                                border-radius: 6px;
+                                background: root.source-lang-index == 9 ? #f8fafc : (ta-swap.has-hover ? #e2e8f0 : #f1f5f9);
+                                opacity: root.source-lang-index == 9 ? 0.5 : 1.0;
+                                ta-swap := TouchArea {
+                                    enabled: root.source-lang-index != 9;
+                                    clicked => {
+                                        if root.source-lang-index != 9 {
+                                            let tmp = root.source-lang-index;
+                                            root.source-lang-index = root.target-lang-index;
+                                            root.target-lang-index = tmp;
+                                            root.languages-changed(root.source-lang-index, root.target-lang-index);
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 5px;
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 12px;
+                                        background: #ffffff00;
+                                        Image {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 12px;
+                                            height: 12px;
+                                            source: @image-url("icons/arrow-left-right.svg");
+                                            colorize: #475569;
+                                        }
+                                    }
+                            Text { text: Localization.text("Swap"); color: #334155; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+                                }
+                            }
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                border-radius: 6px;
+                                background: ta-close-lang.has-hover ? #f1f5f9 : #ffffff00;
+                                ta-close-lang := TouchArea {
+                                    clicked => { root.active-popover = 0; }
+                                }
+                                Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 12px;
+                                    height: 12px;
+                                    source: @image-url("icons/x-lg.svg");
+                                    colorize: #64748b;
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        spacing: 10px;
+
+                        // Source Column
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text {
+                                text: Localization.text("Source");
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                                height: 18px;
+                                vertical-alignment: center;
+                            }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    for lang[idx] in root.language-options: Rectangle {
+                                        height: 32px;
+                                        border-radius: 7px;
+                                        background: idx == root.source-lang-index ? #eff6ff : (ta-ls.has-hover ? #f1f5f9 : #ffffff00);
+                                        ta-ls := TouchArea {
+                                            clicked => {
+                                                root.source-lang-index = idx;
+                                                root.languages-changed(root.source-lang-index, root.target-lang-index);
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            spacing: 6px;
+                                            Text {
+                                                text: lang;
+                                                color: idx == root.source-lang-index ? #1d4ed8 : Theme.text-primary;
+                                                font-size: 13px;
+                                                font-weight: idx == root.source-lang-index ? 600 : 400;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                            if idx == root.source-lang-index: Rectangle {
+                                                width: 14px;
+                                                background: #ffffff00;
+                                                Image {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 13px;
+                                                    height: 13px;
+                                                    source: @image-url("icons/check.svg");
+                                                    colorize: #2563eb;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { width: 1px; background: Theme.divider; }
+
+                        // Target Column
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text {
+                                text: Localization.text("Translate to");
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                                height: 18px;
+                                vertical-alignment: center;
+                            }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    for lang[idx] in root.language-options: Rectangle {
+                                        visible: idx < 9;
+                                        height: idx < 9 ? 32px : 0px;
+                                        border-radius: 7px;
+                                        background: idx == root.target-lang-index ? #eff6ff : (ta-lt.has-hover ? #f1f5f9 : #ffffff00);
+                                        ta-lt := TouchArea {
+                                            enabled: idx < 9;
+                                            clicked => {
+                                                root.target-lang-index = idx;
+                                                root.languages-changed(root.source-lang-index, root.target-lang-index);
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            spacing: 6px;
+                                            Text {
+                                                text: lang;
+                                                color: idx == root.target-lang-index ? #1d4ed8 : Theme.text-primary;
+                                                font-size: 13px;
+                                                font-weight: idx == root.target-lang-index ? 600 : 400;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                            if idx == root.target-lang-index: Rectangle {
+                                                width: 14px;
+                                                background: #ffffff00;
+                                                Image {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 13px;
+                                                    height: 13px;
+                                                    source: @image-url("icons/check.svg");
+                                                    colorize: #2563eb;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.settings-page-open: SettingsView {
+            current-tab <=> root.settings-tab;
+            primary-devices: root.primary-devices;
+            primary-device-index <=> root.primary-device-index;
+            secondary-devices: root.secondary-devices;
+            secondary-device-index <=> root.secondary-device-index;
+            language-options: root.language-options;
+            source-lang-index <=> root.source-lang-index;
+            target-lang-index <=> root.target-lang-index;
+            interface-language-index <=> root.interface-language-index;
+            active-models-text: root.active-models-text;
+            status-text: root.settings-status-text;
+            status-is-error: root.settings-status-is-error;
+            overlay-open <=> root.overlay-open;
+            gloss-enabled <=> root.gloss-enabled;
+            is-recording: root.is-recording;
+            mic-check-active <=> root.mic-check-active;
+            system-audio-level: root.system-audio-level;
+            mic-level: root.mic-level;
+            noise-canceling-enabled <=> root.noise-canceling-enabled;
+
+            interface-language-changed(index) => { root.interface-language-changed(index); }
+
+            back-clicked => {
+                root.settings-page-open = false;
+                root.settings-status-text = "";
+                root.settings-status-is-error = false;
+                if root.mic-check-active {
+                    root.mic-check-active = false;
+                    root.toggle-mic-check(false);
+                }
+            }
+            save-clicked => {
+                root.settings-page-open = false;
+                root.settings-status-text = "";
+                root.settings-status-is-error = false;
+                if root.mic-check-active {
+                    root.mic-check-active = false;
+                    root.toggle-mic-check(false);
+                }
+                root.notification-text = Localization.text("Settings saved successfully.");
+            }
+            devices-changed => { root.devices-changed(); }
+            toggle-mic-check(val) => { root.toggle-mic-check(val); }
+            toggle-noise-canceling(val) => { root.toggle-noise-canceling(val); }
+            languages-changed(s, t) => { root.languages-changed(s, t); }
+            toggle-overlay => { root.toggle-overlay(); }
+            open-models => { root.open-models(); }
+            refresh-devices => { root.refresh-devices(); }
+            clear-session => { root.clear-session(); }
+        }
+
+        if root.histories-page-open: HistoriesView {
+            sessions: root.history-sessions;
+            session-page: root.history-session-page;
+            session-total-pages: root.history-session-total-pages;
+            session-total-count: root.history-session-total-count;
+            session-range-text: root.history-session-range-text;
+            selected-session-id <=> root.history-selected-session-id;
+            selected-title: root.history-selected-title;
+            selected-date: root.history-selected-date;
+            selected-duration: root.history-selected-duration;
+            selected-source-language: root.history-selected-source-language;
+            selected-target-language: root.history-selected-target-language;
+            selected-caption-count: root.history-selected-caption-count;
+            captions: root.history-captions;
+            caption-page: root.history-caption-page;
+            caption-total-pages: root.history-caption-total-pages;
+            caption-range-text: root.history-caption-range-text;
+            vtt-mode-index <=> root.history-vtt-mode;
+            status-message <=> root.history-status-message;
+
+            back-clicked => { root.histories-page-open = false; }
+            refresh-clicked => { root.open-histories(); }
+            select-session(id) => { root.select-history-session(id); }
+            session-page-changed(p) => { root.change-history-session-page(p); }
+            caption-page-changed(p) => { root.change-history-caption-page(p); }
+            export-vtt(id, mode) => { root.export-history-vtt(id, mode); }
+            rename-session(id, title) => { root.rename-history-session(id, title); }
+            delete-session(id) => { root.delete-history-session(id); }
+        }
+
+        SpeakerDialog {
+            open: root.speaker-dialog-open;
+            speaker-id: root.editing-speaker-id;
+            draft-label <=> root.editing-speaker-label;
+            merge-targets: root.merge-target-labels;
+            merge-target-index <=> root.merge-target-index;
+            close => { root.speaker-dialog-open = false; }
+            save-rename(id, lbl) => { root.save-speaker-rename(id, lbl); }
+            merge-into(id, idx) => { root.merge-speaker(id, idx); }
+        }
+
+        ModelManagerModal {
+            open: root.model-modal-open;
+            speech-models: root.speech-models;
+            translation-models: root.translation-models;
+            speaker-models: root.speaker-models;
+            status-message: root.model-status-message;
+            close => { root.model-modal-open = false; }
+            select-model(kind, id) => { root.select-model(kind, id); }
+            download-model(kind, id) => { root.download-model(kind, id); }
+            add-custom-model(kind, repo, file) => { root.add-custom-model(kind, repo, file); }
+        }
+    }
+}

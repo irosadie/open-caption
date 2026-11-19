@@ -1,0 +1,15 @@
+[package]
+name = "mn-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mn-core.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+cpal.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+screencapturekit.workspace = true
