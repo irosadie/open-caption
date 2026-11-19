@@ -1,29 +1,55 @@
 # OpenCaption
 
-English · [Bahasa Indonesia](README.id.md)
+**Local, real-time live captions and bilingual translation for desktop — powered by on-device AI.**
 
-**Real-time live captions and translation for desktop.**
+OpenCaption is a cross-platform native desktop app that runs local speech recognition directly on your computer with built-in noise canceling. Because it captures **system audio** and microphone input at the OS level, it works with **Google Meet, Zoom, Microsoft Teams**, and other meeting tools — as well as **YouTube, podcasts, online courses, movies, and livestreams**.
 
-OpenCaption is a cross-platform desktop app for real-time speech-to-text captions and bilingual translation. It turns microphone and supported system audio into readable captions, labels speakers, and displays original and translated text in a resizable, always-on-top floating window.
+It supports both **natural full-sentence (free) translation** and **word-by-word interlinear translation** underneath each caption, making it ideal both for following live conversations and for learning a new language.
 
 ## Features
 
-- **Live speech-to-text:** Run speech recognition locally with Whisper or Parakeet models managed from the app.
-- **Bilingual captions:** Show the original transcript with its sentence translation, with optional word-level glosses.
-- **Floating caption overlay:** Keep captions above other windows, resize the overlay, scale text to fit, and scroll through long captions.
-- **Microphone and system audio:** Capture one or both audio sources where supported by the operating system and its permissions.
-- **Speaker labels:** Separate speakers with audio-channel information and ONNX-based speaker diarization.
-- **Transcript history:** Store caption text and translations locally in SQLite, browse older sessions, and export WebVTT subtitles.
-- **English and Indonesian interface:** Switch the app UI language independently from caption source and target languages.
-- **Native desktop app:** Built with Rust and Slint, with no Python runtime or WebView.
+- **Local on-device AI models:** Run speech-to-text locally on your own computer using **Whisper (GGML)** or **Parakeet (ONNX)** models managed directly inside the app — plus local ONNX speaker diarization and optional offline CTranslate2 translation.
+- **Built-in noise canceling:** Neural noise suppression (RNNoise) and voice activity detection reduce background noise for cleaner speech capture and more accurate captions.
+- **Works with any meeting app or media source:** Captures system audio (and microphone) without browser extensions or meeting bots — works seamlessly with **Google Meet, Zoom, Microsoft Teams, Discord**, as well as **YouTube, podcasts, lectures, and any desktop audio**.
+- **Word-by-word & full-sentence translation:** Show **full-sentence (free) translation** for natural comprehension, and toggle **word-by-word translations** underneath the original caption — great for language learners picking up new vocabulary and sentence structure in real time.
+- **Always-on-top floating caption overlay:** Keep captions floating above every window, drag to reposition, resize freely with automatic font scaling, scroll through long captions, and display word-by-word translations inside the overlay when enabled.
+- **Speaker labels:** Separate speakers using audio-channel detection (microphone vs. system audio) and local ONNX speaker diarization.
+- **Local transcript history & WebVTT export:** Store captions and translations locally in SQLite, browse past sessions, and export `.vtt` subtitle files.
+- **Native Rust + Slint app:** Fast, lightweight desktop interface with English and Indonesian UI localization (independent of caption languages), with no Python runtime or WebView.
 
-OpenCaption focuses on live captions and transcript review.
+## Works Everywhere via System Audio
+
+Because OpenCaption listens directly to your computer's system audio and microphone (where supported by OS permissions), you can use it across almost any app or workflow:
+
+- **Online meetings & calls:** Google Meet, Zoom, Microsoft Teams, Discord, Slack, Webex, and more.
+- **Media & language learning:** YouTube, podcasts, livestreams, online courses, webinars, audiobooks, and local video players.
+
+## Model Selection & Hardware Performance
+
+Because speech recognition (and optional offline translation) runs **locally on your computer**, **the model you choose and your computer's hardware specifications (CPU, RAM, and GPU such as Apple Silicon Metal) directly affect caption accuracy, translation quality, and latency.**
+
+- **Smaller models** load quickly, use less memory, and deliver **lower latency** on modest hardware, with slightly lower transcription accuracy on heavy accents or noisy audio.
+- **Larger models** deliver **higher transcription accuracy** and better multilingual handling, but require more RAM and faster CPU/GPU hardware to stay low-latency in real time.
+
+| Model | Size | Best For |
+| --- | --- | --- |
+| **Whisper Tiny** (`tiny` / `tiny.en`) | ~75 MB | Ultra-lightweight laptops, lowest latency, quick testing |
+| **Whisper Base** (`base` / `base.en`) | ~148 MB | Low-RAM or CPU-only machines needing fast real-time captions |
+| **Whisper Small** (`small` / `small.en`) | ~488 MB | Balanced accuracy and responsiveness for everyday meetings & media |
+| **Whisper Large v3 Turbo Q5_0** | ~574 MB | High multilingual accuracy with fast speed (great on Apple Silicon / modern CPUs) |
+| **Parakeet TDT 0.6B v3 (ONNX INT8)** | ~670 MB | Very fast, low-latency on-device transcription |
+| **Whisper Large v3 Q5_0** | ~1.08 GB | Maximum multilingual accuracy on capable hardware |
+| **Whisper Medium / Large v3 Turbo F16** | ~1.53–1.62 GB | High-spec machines with ample RAM / GPU acceleration |
+
+**Translation modes:** By default, OpenCaption supports online translation (zero extra download, broad language coverage) together with local glossary/word-by-word lookup. For fully offline local translation, you can build with the optional `ct2-translate` (CTranslate2) feature and download a local translation model in the app.
+
+> **Tip:** If captions feel delayed on your machine, switch to a smaller quantized model (such as `Whisper Small` or `Whisper Base`) in the in-app Model Manager, or enable GPU acceleration where supported.
 
 ## Platforms
 
-The native app targets **macOS, Windows, and Linux**. System-audio capture and permission requirements vary by platform. Speech models are downloaded separately through the in-app model manager and are not included in this repository.
+The native app targets **macOS, Windows, and Linux**. System-audio capture and OS permission requirements vary by platform (for example, Screen & System Audio Recording permission on macOS). AI models are downloaded separately through the in-app Model Manager and are not bundled in this repository.
 
-## Build and run
+## Build and Run
 
 Install the stable Rust toolchain, then build and launch the desktop app from the repository root:
 
@@ -38,7 +64,7 @@ To check app startup and available audio devices:
 cargo run --manifest-path native/Cargo.toml -p mn-app -- --check
 ```
 
-The optional CTranslate2 translation backend is enabled with the `ct2-translate` feature and requires its native build dependencies:
+To enable the optional local offline CTranslate2 translation backend (requires native CTranslate2 build dependencies):
 
 ```bash
 cargo run --manifest-path native/Cargo.toml --release -p mn-app --features mn-inference/ct2-translate
