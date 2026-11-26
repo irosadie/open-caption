@@ -534,6 +534,18 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
         "Microphone check failed: {error}",
         "Pemeriksaan mikrofon gagal: {error}",
     ),
+    (
+        "Requesting microphone permission…",
+        "Meminta izin mikrofon…",
+    ),
+    (
+        "Microphone permission is required. Enable Open Caption in System Settings → Privacy & Security → Microphone.",
+        "Izin mikrofon diperlukan. Aktifkan Open Caption di System Settings → Privacy & Security → Microphone.",
+    ),
+    (
+        "App bundle is missing NSMicrophoneUsageDescription in Info.plist.",
+        "Bundel aplikasi tidak memiliki NSMicrophoneUsageDescription di Info.plist.",
+    ),
     ("Audio source: {name}", "Sumber audio: {name}"),
     ("Audio active: {name}", "Audio aktif: {name}"),
     ("macOS System Audio", "Audio Sistem macOS"),

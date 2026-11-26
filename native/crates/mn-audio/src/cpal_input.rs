@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, Stream, StreamConfig};
+use cpal::{Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig, I24, U24};
 use mn_core::domain::{ChannelRole, BLOCK_SIZE};
 use parking_lot::Mutex;
 
@@ -45,6 +45,11 @@ pub fn open_cpal_stream(
         (dev, false)
     };
 
+    #[cfg(target_os = "macos")]
+    if !is_output_loopback {
+        crate::macos_mic::ensure_microphone_permission_for_stream()?;
+    }
+
     let (sample_format, stream_config): (SampleFormat, StreamConfig) = if is_output_loopback {
         let cfg = device
             .default_output_config()
@@ -57,52 +62,85 @@ pub fn open_cpal_stream(
         (cfg.sample_format(), cfg.into())
     };
 
-    let channels = stream_config.channels as usize;
+    let channels = (stream_config.channels as usize).max(1);
     let rate = stream_config.sample_rate;
+
+    let stream = match sample_format {
+        SampleFormat::F32 => {
+            build_typed_input_stream::<f32>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::F64 => {
+            build_typed_input_stream::<f64>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::I8 => {
+            build_typed_input_stream::<i8>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::I16 => {
+            build_typed_input_stream::<i16>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::I24 => {
+            build_typed_input_stream::<I24>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::I32 => {
+            build_typed_input_stream::<i32>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::I64 => {
+            build_typed_input_stream::<i64>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::U8 => {
+            build_typed_input_stream::<u8>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::U16 => {
+            build_typed_input_stream::<u16>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::U24 => {
+            build_typed_input_stream::<U24>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::U32 => {
+            build_typed_input_stream::<u32>(&device, stream_config, role, channels, rate, callback)?
+        }
+        SampleFormat::U64 => {
+            build_typed_input_stream::<u64>(&device, stream_config, role, channels, rate, callback)?
+        }
+        other => return Err(anyhow!("Unsupported sample format: {other:?}")),
+    };
+
+    stream.play()?;
+    Ok(stream)
+}
+
+fn build_typed_input_stream<T>(
+    device: &Device,
+    stream_config: StreamConfig,
+    role: ChannelRole,
+    channels: usize,
+    rate: u32,
+    callback: SharedFrameCallback,
+) -> Result<Stream>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
     let mut resampler = MonoResampler::new(rate, channels);
     let mut accumulator: Vec<f32> = Vec::with_capacity(BLOCK_SIZE * 2);
+    let mut float_buf: Vec<f32> = Vec::with_capacity(BLOCK_SIZE * 2 * channels);
 
     let err_fn = move |err| {
         tracing::warn!("cpal stream error ({role:?}): {err}");
     };
 
-    let stream = match sample_format {
-        SampleFormat::F32 => device.build_input_stream(
-            stream_config,
-            move |data: &[f32], _| {
-                let resampled = resampler.push_interleaved(data);
-                emit_blocks(role, &resampled, &mut accumulator, &callback);
-            },
-            err_fn,
-            None,
-        )?,
-        SampleFormat::I16 => device.build_input_stream(
-            stream_config,
-            move |data: &[i16], _| {
-                let f32_buf: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
-                let resampled = resampler.push_interleaved(&f32_buf);
-                emit_blocks(role, &resampled, &mut accumulator, &callback);
-            },
-            err_fn,
-            None,
-        )?,
-        SampleFormat::U16 => device.build_input_stream(
-            stream_config,
-            move |data: &[u16], _| {
-                let f32_buf: Vec<f32> = data
-                    .iter()
-                    .map(|&s| (s as f32 - 32768.0) / 32768.0)
-                    .collect();
-                let resampled = resampler.push_interleaved(&f32_buf);
-                emit_blocks(role, &resampled, &mut accumulator, &callback);
-            },
-            err_fn,
-            None,
-        )?,
-        other => return Err(anyhow!("Unsupported sample format: {other:?}")),
-    };
+    let stream = device.build_input_stream(
+        stream_config,
+        move |data: &[T], _| {
+            float_buf.clear();
+            float_buf.extend(data.iter().copied().map(f32::from_sample));
+            let resampled = resampler.push_interleaved(&float_buf);
+            emit_blocks(role, &resampled, &mut accumulator, &callback);
+        },
+        err_fn,
+        None,
+    )?;
 
-    stream.play()?;
     Ok(stream)
 }
 

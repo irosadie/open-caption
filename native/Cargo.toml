@@ -36,7 +36,7 @@ cpal = "0.18"
 reqwest = { version = "0.13", features = ["json", "blocking", "rustls"] }
 hf-hub = { version = "1.0", features = ["rustls-tls", "blocking"] }
 whisper-rs = "0.16"
-ort = "2.0.0-rc.15"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["api-31", "ndarray", "std", "tracing"] }
 ct2rs = { version = "0.11", features = ["sentencepiece"] }
 screencapturekit = { version = "11.1", features = ["macos_13_0"] }
 slint = "1.19"

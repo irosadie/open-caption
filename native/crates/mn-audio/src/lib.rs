@@ -3,6 +3,8 @@ pub mod device;
 pub mod resampler;
 
 #[cfg(target_os = "macos")]
+pub mod macos_mic;
+#[cfg(target_os = "macos")]
 pub mod macos_sck;
 
 use std::sync::Arc;
@@ -15,6 +17,31 @@ use parking_lot::Mutex;
 
 use crate::cpal_input::{open_cpal_stream, SharedFrameCallback};
 use crate::device::{list_all_devices, MACOS_SCK_DEVICE_ID};
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicrophonePermissionState {
+    Granted,
+    NotDetermined,
+    Denied,
+    Restricted,
+    MissingUsageDescription,
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::macos_mic::{
+    microphone_permission_state, request_microphone_permission, MicrophonePermissionState,
+};
+
+#[cfg(not(target_os = "macos"))]
+pub fn microphone_permission_state() -> MicrophonePermissionState {
+    MicrophonePermissionState::Granted
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn request_microphone_permission(on_done: Box<dyn FnOnce(bool) + Send>) {
+    on_done(true);
+}
 
 pub fn has_system_audio_permission() -> bool {
     #[cfg(target_os = "macos")]

@@ -18,7 +18,6 @@ parking_lot.workspace = true
 directories.workspace = true
 reqwest.workspace = true
 hf-hub.workspace = true
-ort.workspace = true
 ct2rs = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -26,3 +25,9 @@ whisper-rs = { workspace = true, features = ["metal"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 whisper-rs.workspace = true
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+ort = { workspace = true, features = ["load-dynamic"] }
+
+[target.'cfg(not(all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
+ort = { workspace = true, features = ["copy-dylibs", "download-binaries", "tls-native"] }

@@ -45,3 +45,10 @@ slint-build.workspace = true
 name = "Open Caption"
 identifier = "com.binarydev.meeting-note"
 icon = ["assets/app-icon.icns", "assets/app-icon.png"]
+
+[package.metadata.bundle.macos]
+minimum_system_version = "14.0"
+info_plist_exts = [
+    "crates/mn-app/assets/macos-info-plist-ext.xml",
+    "assets/macos-info-plist-ext.xml",
+]

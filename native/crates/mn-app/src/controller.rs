@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use mn_audio::{NativeAudioCapture, has_system_audio_permission};
+use mn_audio::{
+    MicrophonePermissionState, NativeAudioCapture, has_system_audio_permission,
+    microphone_permission_state, request_microphone_permission,
+};
 use mn_core::audio::{NeuralDenoiser, compute_rms};
 use mn_core::domain::{
     AudioDeviceDescriptor, CaptionItem, ChannelRole, GlossEntry, LOCAL_SELF_ID, PipelineEvent,
@@ -1397,6 +1400,34 @@ impl AppController {
         win.set_settings_status_is_error(is_error);
     }
 
+    fn set_audio_error(&self, win: &AppWindow, msg: &str) {
+        win.set_notification_text(SharedString::from(msg));
+        win.set_error_banner_text(SharedString::from(msg));
+        if win.get_settings_page_open() {
+            self.set_settings_status(win, msg, true);
+        }
+    }
+
+    fn clear_audio_error(win: &AppWindow) {
+        win.set_error_banner_text(SharedString::from(""));
+    }
+
+    fn microphone_permission_error_message(&self, state: MicrophonePermissionState) -> String {
+        match state {
+            MicrophonePermissionState::MissingUsageDescription => {
+                self.localized_text("App bundle is missing NSMicrophoneUsageDescription in Info.plist.")
+            }
+            MicrophonePermissionState::Denied | MicrophonePermissionState::Restricted => {
+                self.localized_text(
+                    "Microphone permission is required. Enable Open Caption in System Settings → Privacy & Security → Microphone.",
+                )
+            }
+            MicrophonePermissionState::Granted | MicrophonePermissionState::NotDetermined => {
+                String::new()
+            }
+        }
+    }
+
     fn resolve_selected_devices(
         &self,
         win: &AppWindow,
@@ -1434,11 +1465,22 @@ impl AppController {
         win.set_mic_level(0.0);
     }
 
-    fn handle_toggle_mic_check(&self, win: &AppWindow, enabled: bool) {
+    fn handle_toggle_mic_check(self: &Arc<Self>, win: &AppWindow, enabled: bool) {
+        self.start_mic_check_with_prompt(win, enabled, true);
+    }
+
+    fn start_mic_check_with_prompt(
+        self: &Arc<Self>,
+        win: &AppWindow,
+        enabled: bool,
+        allow_permission_prompt: bool,
+    ) {
         if !enabled || self.pipeline.session_active() {
             self.stop_mic_check(win);
             return;
         }
+
+        Self::clear_audio_error(win);
 
         let (primary_id, _primary_name, primary_is_system, mut secondary_id) =
             self.resolve_selected_devices(win);
@@ -1475,12 +1517,56 @@ impl AppController {
         let Some(mic_id) = target_id else {
             self.stop_mic_check(win);
             let msg = self.localized_text("No microphone device is available.");
-            win.set_notification_text(SharedString::from(msg.as_str()));
-            if win.get_settings_page_open() {
-                self.set_settings_status(win, msg, true);
-            }
+            self.set_audio_error(win, &msg);
             return;
         };
+
+        match microphone_permission_state() {
+            MicrophonePermissionState::Granted => {}
+            MicrophonePermissionState::NotDetermined if allow_permission_prompt => {
+                self.stop_mic_check(win);
+                let pending_msg = self.localized_text("Requesting microphone permission…");
+                win.set_notification_text(SharedString::from(pending_msg.as_str()));
+                if win.get_settings_page_open() {
+                    self.set_settings_status(win, pending_msg, false);
+                }
+                let ctrl = Arc::clone(self);
+                let ui_weak = win.as_weak();
+                request_microphone_permission(Box::new(move |granted| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(win) = ui_weak.upgrade() else { return };
+                        if granted {
+                            ctrl.start_mic_check_with_prompt(&win, true, false);
+                        } else {
+                            let detail = ctrl.microphone_permission_error_message(
+                                MicrophonePermissionState::Denied,
+                            );
+                            let msg = ctrl.localized_format(
+                                "Microphone check failed: {error}",
+                                &[("error", detail.as_str())],
+                            );
+                            ctrl.set_audio_error(&win, &msg);
+                            error!("Mic check failed: permission denied");
+                        }
+                    });
+                }));
+                return;
+            }
+            MicrophonePermissionState::NotDetermined => {}
+            state @ (MicrophonePermissionState::Denied
+            | MicrophonePermissionState::Restricted
+            | MicrophonePermissionState::MissingUsageDescription) => {
+                self.stop_mic_check(win);
+                let detail = self.microphone_permission_error_message(state);
+                let msg = self.localized_format(
+                    "Microphone check failed: {error}",
+                    &[("error", detail.as_str())],
+                );
+                self.set_audio_error(win, &msg);
+                error!("Mic check blocked by macOS permission state: {state:?}");
+                return;
+            }
+        }
 
         {
             let mut guard = self.data.lock();
@@ -1506,6 +1592,7 @@ impl AppController {
 
         match res {
             Ok(()) => {
+                Self::clear_audio_error(win);
                 self.data.lock().mic_check_active = true;
                 win.set_mic_check_active(true);
                 if win.get_settings_page_open() {
@@ -1519,16 +1606,13 @@ impl AppController {
                     "Microphone check failed: {error}",
                     &[("error", &err.to_string())],
                 );
-                win.set_notification_text(SharedString::from(msg.as_str()));
-                if win.get_settings_page_open() {
-                    self.set_settings_status(win, msg, true);
-                }
+                self.set_audio_error(win, &msg);
                 error!("Mic check failed: {err}");
             }
         }
     }
 
-    fn handle_devices_changed(&self, win: &AppWindow) {
+    fn handle_devices_changed(self: &Arc<Self>, win: &AppWindow) {
         let (primary_id, primary_name, primary_is_system, secondary_id) =
             self.resolve_selected_devices(win);
 
@@ -1545,7 +1629,7 @@ impl AppController {
                     self.stop_mic_check(win);
                 }
             }
-            if !primary_name.is_empty() {
+            if !primary_name.is_empty() && win.get_error_banner_text().is_empty() {
                 let msg = self.localized_format(
                     "Audio source: {name}",
                     &[("name", primary_name.as_str())],
@@ -1588,6 +1672,7 @@ impl AppController {
 
         match start_res {
             Ok(()) => {
+                Self::clear_audio_error(win);
                 let msg = self.localized_format(
                     "Audio active: {name}",
                     &[("name", primary_name.as_str())],
@@ -1610,10 +1695,7 @@ impl AppController {
                     "Failed to switch audio: {error}",
                     &[("error", &err.to_string())],
                 );
-                win.set_notification_text(SharedString::from(msg.as_str()));
-                if win.get_settings_page_open() {
-                    self.set_settings_status(win, msg, true);
-                }
+                self.set_audio_error(win, &msg);
                 error!("Live audio device switch failed: {err}");
             }
         }
@@ -1668,7 +1750,15 @@ impl AppController {
         }
     }
 
-    fn handle_toggle_recording(&self, win: &AppWindow) {
+    fn handle_toggle_recording(self: &Arc<Self>, win: &AppWindow) {
+        self.toggle_recording_with_prompt(win, true);
+    }
+
+    fn toggle_recording_with_prompt(
+        self: &Arc<Self>,
+        win: &AppWindow,
+        allow_permission_prompt: bool,
+    ) {
         if self.pipeline.session_active() {
             self.capture.lock().stop();
             let items = self.pipeline.stop_session();
@@ -1694,7 +1784,62 @@ impl AppController {
             return;
         }
 
+        Self::clear_audio_error(win);
         self.stop_mic_check(win);
+
+        let (primary_id, primary_name, primary_is_system, secondary_id) =
+            self.resolve_selected_devices(win);
+
+        let uses_coreaudio_input = secondary_id.is_some()
+            || primary_id.as_deref() != Some(mn_audio::device::MACOS_SCK_DEVICE_ID);
+        if uses_coreaudio_input {
+            match microphone_permission_state() {
+                MicrophonePermissionState::Granted => {}
+                MicrophonePermissionState::NotDetermined if allow_permission_prompt => {
+                    let pending_msg = self.localized_text("Requesting microphone permission…");
+                    win.set_notification_text(SharedString::from(pending_msg.as_str()));
+                    if win.get_settings_page_open() {
+                        self.set_settings_status(win, pending_msg, false);
+                    }
+                    let ctrl = Arc::clone(self);
+                    let ui_weak = win.as_weak();
+                    request_microphone_permission(Box::new(move |granted| {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(win) = ui_weak.upgrade() else { return };
+                            if granted {
+                                if !ctrl.pipeline.session_active() {
+                                    ctrl.toggle_recording_with_prompt(&win, false);
+                                }
+                            } else {
+                                let detail = ctrl.microphone_permission_error_message(
+                                    MicrophonePermissionState::Denied,
+                                );
+                                let msg = ctrl.localized_format(
+                                    "Failed to open audio: {error}",
+                                    &[("error", detail.as_str())],
+                                );
+                                ctrl.set_audio_error(&win, &msg);
+                                error!("Audio start failed: microphone permission denied");
+                            }
+                        });
+                    }));
+                    return;
+                }
+                MicrophonePermissionState::NotDetermined => {}
+                state @ (MicrophonePermissionState::Denied
+                | MicrophonePermissionState::Restricted
+                | MicrophonePermissionState::MissingUsageDescription) => {
+                    let detail = self.microphone_permission_error_message(state);
+                    let msg = self.localized_format(
+                        "Failed to open audio: {error}",
+                        &[("error", detail.as_str())],
+                    );
+                    self.set_audio_error(win, &msg);
+                    error!("Audio start blocked by macOS permission state: {state:?}");
+                    return;
+                }
+            }
+        }
 
         if self.pipeline.history_len() > 0
             || win.get_timeline_total_count() > 0
@@ -1703,9 +1848,6 @@ impl AppController {
             self.reset_meeting_view(win);
         }
         win.set_recording_seconds(0);
-
-        let (primary_id, primary_name, primary_is_system, secondary_id) =
-            self.resolve_selected_devices(win);
 
         let new_session_id = uuid::Uuid::new_v4().to_string();
         {
@@ -1742,6 +1884,7 @@ impl AppController {
 
         match start_res {
             Ok(()) => {
+                Self::clear_audio_error(win);
                 win.set_is_recording(true);
                 win.set_notification_text(SharedString::from(
                     self.localized_format("Recording: {name}", &[("name", primary_name.as_str())]),
@@ -1756,10 +1899,11 @@ impl AppController {
                 win.set_audio_level(0.0);
                 win.set_system_audio_level(0.0);
                 win.set_mic_level(0.0);
-                win.set_notification_text(SharedString::from(self.localized_format(
+                let msg = self.localized_format(
                     "Failed to open audio: {error}",
                     &[("error", &err.to_string())],
-                )));
+                );
+                self.set_audio_error(win, &msg);
                 error!("Audio start failed: {err}");
             }
         }

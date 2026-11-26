@@ -113,6 +113,7 @@ export component AppWindow inherits Window {
     in property <string> active-models-text: "Whisper · Online · Speaker Auto";
     in property <string> app-version: "";
     in-out property <string> notification-text: "";
+    in-out property <string> error-banner-text: "";
     in-out property <string> settings-status-text: "";
     in-out property <bool> settings-status-is-error: false;
     in-out property <bool> history-is-fetching: false;
@@ -382,6 +383,50 @@ export component AppWindow inherits Window {
             }
 
             Rectangle { height: 1px; background: Theme.divider; }
+
+            if root.error-banner-text != "": Rectangle {
+                height: 40px;
+                background: Theme.danger-soft;
+
+                HorizontalLayout {
+                    padding-left: 40px;
+                    padding-right: 32px;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    Text {
+                        text: root.error-banner-text;
+                        color: Theme.danger;
+                        font-size: 13px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: ta-dismiss-err.has-hover ? Theme.surface-hover : #ffffff00;
+                        ta-dismiss-err := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { root.error-banner-text = ""; }
+                        }
+                        Image {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 12px;
+                            height: 12px;
+                            source: @image-url("icons/x-lg.svg");
+                            colorize: Theme.danger;
+                        }
+                    }
+                }
+            }
+
+            if root.error-banner-text != "": Rectangle { height: 1px; background: Theme.danger-border; }
 
             VerticalLayout {
                 padding-left: 40px;
