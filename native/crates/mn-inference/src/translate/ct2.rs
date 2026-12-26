@@ -10,7 +10,7 @@ use std::time::Duration;
 #[cfg(feature = "ct2-translate")]
 use anyhow::{Context, Result};
 #[cfg(feature = "ct2-translate")]
-use ct2rs::{Config, Device, TranslationOptions, Translator};
+use ct2rs::{ComputeType, Config, Device, TranslationOptions, Translator};
 #[cfg(feature = "ct2-translate")]
 use mn_core::domain::GlossEntry;
 #[cfg(feature = "ct2-translate")]
@@ -66,6 +66,8 @@ impl Ct2Translator {
         let model_id = model_id.into();
         let mut cfg = Config::default();
         cfg.device = Device::CPU;
+        // opus-mt is stored as float: int8 halves its latency and uses less memory.
+        cfg.compute_type = ComputeType::INT8;
 
         let spm_bpe = model_dir.join("sentencepiece.bpe.model");
         let backend = if spm_bpe.is_file() {
