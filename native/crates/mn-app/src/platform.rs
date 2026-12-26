@@ -453,3 +453,24 @@ mod tests {
         assert!(image.is_some(), "embedded app-icon-macos.png should decode as NSImage");
     }
 }
+
+/// Run `handler` on the main thread right before macOS terminates the app (Cmd+Q, Dock, logout).
+#[cfg(target_os = "macos")]
+pub fn on_app_will_terminate(handler: impl Fn() + 'static) {
+    use objc2_foundation::{NSNotification, NSNotificationCenter, ns_string};
+
+    let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| handler());
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(ns_string!("NSApplicationWillTerminateNotification")),
+            None,
+            None,
+            &block,
+        )
+    };
+    // The observer lives as long as the process.
+    std::mem::forget(observer);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn on_app_will_terminate(_handler: impl Fn() + 'static) {}

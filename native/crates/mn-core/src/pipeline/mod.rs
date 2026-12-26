@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 
 use crate::audio::{DualAudioSegmenter, SegmenterConfig};
 use crate::domain::{
@@ -22,6 +22,15 @@ const TOKEN_WORKER_COUNT: usize = 6;
 const TOKEN_BATCH_MAX: usize = 16;
 const TRANSLATE_WORKER_COUNT: usize = 2;
 const RECENT_GLOSS_HISTORY_KEEP: usize = 20;
+/// Every queued decode job owns up to ~6 s of PCM (~400 KB), so both the channel and the worker's
+/// coalescing backlog are capped. When recognition cannot keep up, memory stops at about 25 MB.
+const DECODE_QUEUE_CAPACITY: usize = 32;
+const DECODE_BACKLOG_MAX: usize = 32;
+/// How long queued lookups may keep running after a stop, so an offline translator with a full
+/// queue of timeouts cannot hold up the end of the session. Sentence translations continue past
+/// their limit for as long as they succeed.
+const TOKEN_DRAIN_GRACE: Duration = Duration::from_secs(2);
+const TRANSLATE_DRAIN_GRACE: Duration = Duration::from_secs(10);
 
 fn trim_old_history_glosses(history: &mut BTreeMap<u64, CaptionItem>) {
     if history.len() <= RECENT_GLOSS_HISTORY_KEEP {
@@ -248,15 +257,12 @@ fn compose_progressive_translation(
 
 struct DecodeJob {
     slice: AudioSlice,
-    speech_engine: Arc<dyn SpeechEnginePort>,
-    translator: Arc<dyn TranslatorPort>,
     languages: LanguagePair,
     epoch: u64,
 }
 
 struct SpeakerJob {
     item: CaptionItem,
-    translator: Arc<dyn TranslatorPort>,
     speech_pcm: Vec<f32>,
     speech_start_sec: f64,
     duration_sec: f64,
@@ -265,7 +271,6 @@ struct SpeakerJob {
 
 struct TranslateJob {
     item: CaptionItem,
-    translator: Arc<dyn TranslatorPort>,
 }
 
 struct PartialTranslateJob {
@@ -278,7 +283,6 @@ struct PartialTranslateJob {
     target_lang: String,
     epoch: u64,
     lang_revision: u64,
-    translator: Arc<dyn TranslatorPort>,
 }
 
 struct TokenLookupJob {
@@ -287,7 +291,52 @@ struct TokenLookupJob {
     target_lang: String,
     epoch: u64,
     lang_revision: u64,
-    translator: Arc<dyn TranslatorPort>,
+}
+
+/// Installed while a replacement translator is loading.
+struct TranslatorLoading;
+
+impl TranslatorPort for TranslatorLoading {
+    fn provider_name(&self) -> &str {
+        "loading"
+    }
+    fn translate(&self, _: &str, _: &str, _: &str) -> anyhow::Result<String> {
+        anyhow::bail!("translator is loading")
+    }
+    fn gloss(&self, _: &str, _: &str, _: &str) -> Vec<crate::domain::GlossEntry> {
+        Vec::new()
+    }
+}
+
+/// Installed while a replacement speech engine is loading.
+struct SpeechEngineLoading;
+
+impl SpeechEnginePort for SpeechEngineLoading {
+    fn model_name(&self) -> &str {
+        "loading"
+    }
+    fn transcribe_words(&self, _: &[f32], _: &str, _: f64) -> anyhow::Result<Vec<SpokenWord>> {
+        anyhow::bail!("speech engine is loading")
+    }
+}
+
+/// Workers hold a gate for reading while they use a model. Replacing a model takes the gate for
+/// writing, which waits for in-flight inference and pauses (rather than fails) queued work, so
+/// the old model is really freed before the new one is loaded.
+#[derive(Default)]
+struct EngineGates {
+    speech: RwLock<()>,
+    translator: RwLock<()>,
+}
+
+fn with_translator<T>(
+    state: &Mutex<PipelineState>,
+    gates: &EngineGates,
+    run: impl FnOnce(&dyn TranslatorPort) -> T,
+) -> T {
+    let _in_use = gates.translator.read();
+    let translator = state.lock().translator.clone();
+    run(&*translator)
 }
 
 struct PipelineState {
@@ -314,6 +363,11 @@ pub struct TranscribePipeline {
     tracker: Arc<OnlineSpeakerTracker>,
     glossary: Arc<WordGlossary>,
     in_flight_tokens: Arc<Mutex<HashSet<InFlightTokenKey>>>,
+    gates: Arc<EngineGates>,
+    /// Set when a stop begins; bounds how long queued translations may keep draining.
+    stop_requested_at: Arc<Mutex<Option<Instant>>>,
+    /// Serializes start/stop, which may be called from different threads.
+    lifecycle: Mutex<()>,
     event_tx: Sender<PipelineEvent>,
     decode_tx: Mutex<Option<Sender<DecodeJob>>>,
     speaker_tx: Mutex<Option<Sender<SpeakerJob>>>,
@@ -355,6 +409,9 @@ impl TranscribePipeline {
             tracker: Arc::new(OnlineSpeakerTracker::new(TrackerConfig::default())),
             glossary: Arc::new(WordGlossary::default()),
             in_flight_tokens: Arc::new(Mutex::new(HashSet::new())),
+            gates: Arc::new(EngineGates::default()),
+            stop_requested_at: Arc::new(Mutex::new(None)),
+            lifecycle: Mutex::new(()),
             event_tx,
             decode_tx: Mutex::new(None),
             speaker_tx: Mutex::new(None),
@@ -430,7 +487,7 @@ impl TranscribePipeline {
         let (
             changed,
             pair,
-            translator,
+            batch_tokens,
             active_updates,
             latest_history_update,
         ) = {
@@ -444,7 +501,7 @@ impl TranscribePipeline {
                 };
             }
             let pair = st.languages.clone();
-            let translator = st.translator.clone();
+            let batch_tokens = st.translator.supports_batch_tokens();
 
             let mut active_updates = Vec::new();
             let mut latest_history_update = None;
@@ -538,7 +595,7 @@ impl TranscribePipeline {
                 }
             }
 
-            (changed, pair, translator, active_updates, latest_history_update)
+            (changed, pair, batch_tokens, active_updates, latest_history_update)
         };
 
         if changed {
@@ -566,7 +623,6 @@ impl TranscribePipeline {
                             target_lang: item.target_lang.clone(),
                             epoch: item.epoch,
                             lang_revision: pair.revision,
-                            translator: translator.clone(),
                         });
                     }
                     if let Some(ref ttx) = token_tx {
@@ -578,7 +634,7 @@ impl TranscribePipeline {
                             &item.target_lang,
                             item.epoch,
                             pair.revision,
-                            &translator,
+                            batch_tokens,
                         );
                     }
                 }
@@ -596,14 +652,11 @@ impl TranscribePipeline {
                             &item.target_lang,
                             item.epoch,
                             pair.revision,
-                            &translator,
+                            batch_tokens,
                         );
                     }
                     if let Some(ref tx) = translate_tx {
-                        let _ = tx.try_send(TranslateJob {
-                            item,
-                            translator,
-                        });
+                        let _ = tx.try_send(TranslateJob { item });
                     }
                 }
             }
@@ -628,20 +681,45 @@ impl TranscribePipeline {
         }
     }
 
-    pub fn set_speech_engine(&self, engine: Arc<dyn SpeechEnginePort>) {
-        self.state.lock().speech_engine = engine;
+    /// Free the current speech engine, then install the one produced by `load`. Audio captured
+    /// meanwhile stays queued. Blocks until loading finishes, so call it off the UI thread.
+    pub fn replace_speech_engine(&self, load: impl FnOnce() -> Arc<dyn SpeechEnginePort>) {
+        let _exclusive = self.gates.speech.write();
+        let old = std::mem::replace(
+            &mut self.state.lock().speech_engine,
+            Arc::new(SpeechEngineLoading),
+        );
+        drop(old);
+        let new = load();
+        self.state.lock().speech_engine = new;
     }
 
-    pub fn set_translator(&self, translator: Arc<dyn TranslatorPort>) {
-        self.state.lock().translator = translator;
+    /// Same as [`Self::replace_speech_engine`], for the translator.
+    pub fn replace_translator(&self, load: impl FnOnce() -> Arc<dyn TranslatorPort>) {
+        let _exclusive = self.gates.translator.write();
+        let old = std::mem::replace(
+            &mut self.state.lock().translator,
+            Arc::new(TranslatorLoading),
+        );
+        drop(old);
+        let new = load();
+        self.state.lock().translator = new;
     }
 
-    pub fn set_speaker_embedder(&self, embedder: Option<Arc<dyn SpeakerEmbedderPort>>) {
-        self.state.lock().speaker_embedder = embedder;
+    /// Free the current speaker embedder, then install the one produced by `load`.
+    pub fn replace_speaker_embedder(
+        &self,
+        load: impl FnOnce() -> Option<Arc<dyn SpeakerEmbedderPort>>,
+    ) {
+        let old = self.state.lock().speaker_embedder.take();
+        drop(old);
+        let new = load();
+        self.state.lock().speaker_embedder = new;
     }
 
     pub fn start_session(&self, dual_input: bool) {
-        self.stop_session();
+        let _lifecycle = self.lifecycle.lock();
+        self.finish_session();
         let primary_role = if dual_input {
             ChannelRole::Loopback
         } else {
@@ -658,9 +736,10 @@ impl TranscribePipeline {
             st.dropped_segments = 0;
         }
         self.in_flight_tokens.lock().clear();
+        *self.stop_requested_at.lock() = None;
 
         self.running.store(true, Ordering::SeqCst);
-        let (decode_tx, decode_rx) = bounded::<DecodeJob>(32);
+        let (decode_tx, decode_rx) = bounded::<DecodeJob>(DECODE_QUEUE_CAPACITY);
         let (speaker_tx, speaker_rx) = bounded::<SpeakerJob>(24);
         let (translate_tx, translate_rx) = bounded::<TranslateJob>(32);
         let (partial_translate_tx, partial_translate_rx) = bounded::<PartialTranslateJob>(32);
@@ -775,28 +854,42 @@ impl TranscribePipeline {
     fn submit_slice(&self, slice: AudioSlice) {
         let tx = self.decode_tx.lock().clone();
         let Some(tx) = tx else { return };
-        let (speech_engine, translator, languages) = {
-            let st = self.state.lock();
-            (
-                st.speech_engine.clone(),
-                st.translator.clone(),
-                st.languages.clone(),
-            )
-        };
+        let is_final = slice.r#final;
+        // Partials are only previews: keep the rest of the queue free for finished segments.
+        if !is_final && tx.len() >= DECODE_QUEUE_CAPACITY / 2 {
+            return;
+        }
+        let seg_key = (slice.channel_role, slice.speech_start);
         let job = DecodeJob {
             slice,
-            speech_engine,
-            translator,
-            languages,
+            languages: self.languages(),
             epoch: self.epoch(),
         };
-        if let Err(TrySendError::Full(_)) = tx.try_send(job) {
-            self.state.lock().dropped_segments += 1;
+        if let Err(TrySendError::Full(_)) = tx.try_send(job)
+            && is_final
+        {
+            let mut st = self.state.lock();
+            st.active_segments.remove(&seg_key);
+            st.dropped_segments += 1;
+            tracing::warn!(
+                "Speech recognition cannot keep up; {} segment(s) dropped this session",
+                st.dropped_segments
+            );
         }
     }
 
+    /// Finish the session: decode everything already captured, then re-cluster speakers.
+    /// Blocks until the workers are done, so call it off the UI thread.
     pub fn stop_session(&self) -> Vec<CaptionItem> {
-        if self.running.swap(false, Ordering::SeqCst) {
+        let _lifecycle = self.lifecycle.lock();
+        self.finish_session();
+        self.history()
+    }
+
+    fn finish_session(&self) {
+        let was_running = self.running.swap(false, Ordering::SeqCst);
+        if was_running {
+            *self.stop_requested_at.lock() = Some(Instant::now());
             for slice in self.segmenter.flush() {
                 self.submit_slice(slice);
             }
@@ -813,9 +906,24 @@ impl TranscribePipeline {
         }
 
         self.in_flight_tokens.lock().clear();
-        self.state.lock().session_active = false;
-        self.recluster_speakers();
-        self.history()
+        if was_running {
+            self.recluster_speakers();
+        }
+        let mut st = self.state.lock();
+        st.active_segments.clear();
+        // Embeddings are only needed for re-clustering, which has just run.
+        st.segment_embeddings = HashMap::new();
+        st.session_active = false;
+    }
+
+    /// Returns a check that is true once a stop was requested more than `grace` ago.
+    fn drain_deadline(&self, grace: Duration) -> impl Fn() -> bool + Send + 'static {
+        let stop_requested_at = self.stop_requested_at.clone();
+        move || {
+            stop_requested_at
+                .lock()
+                .is_some_and(|requested| requested.elapsed() > grace)
+        }
     }
 
     pub fn clear(&self) -> u64 {
@@ -982,6 +1090,7 @@ impl TranscribePipeline {
         let glossary = self.glossary.clone();
         let in_flight = self.in_flight_tokens.clone();
         let event_tx = self.event_tx.clone();
+        let gates = self.gates.clone();
 
         thread::Builder::new()
             .name("mn-decode".to_string())
@@ -1001,7 +1110,10 @@ impl TranscribePipeline {
                     };
 
                     // Drain queued decode jobs and drop superseded non-final partials for the same segment.
-                    while let Ok(newer) = rx.try_recv() {
+                    // Stop at the backlog cap: past that, the bounded channel applies back-pressure.
+                    while backlog.len() < DECODE_BACKLOG_MAX
+                        && let Ok(newer) = rx.try_recv()
+                    {
                         let cur_epoch = epoch_ref.load(Ordering::SeqCst);
                         if newer.epoch != cur_epoch {
                             continue;
@@ -1027,6 +1139,10 @@ impl TranscribePipeline {
                     }
 
                     if job.epoch != epoch_ref.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    // Running behind: finished speech is waiting, so skip this preview.
+                    if !job.slice.r#final && backlog.iter().any(|queued| queued.slice.r#final) {
                         continue;
                     }
                     if job.epoch != prev_epoch {
@@ -1058,15 +1174,24 @@ impl TranscribePipeline {
                         offset_samples = slice.audio_start;
                     }
                     let pcm_view = &slice.samples[offset_samples.saturating_sub(slice.audio_start)..];
-                    let raw_words = match job.speech_engine.transcribe_words(
-                        pcm_view,
-                        &job.languages.source,
-                        offset_samples as f64 / SAMPLE_RATE as f64,
-                    ) {
+                    let transcribed = {
+                        let _in_use = gates.speech.read();
+                        let speech_engine = state.lock().speech_engine.clone();
+                        speech_engine.transcribe_words(
+                            pcm_view,
+                            &job.languages.source,
+                            offset_samples as f64 / SAMPLE_RATE as f64,
+                        )
+                    };
+                    let raw_words = match transcribed {
                         Ok(w) => w,
                         Err(err) => {
                             tracing::warn!("Speech transcription failed: {err:#}");
-                            continue;
+                            if !slice.r#final {
+                                continue;
+                            }
+                            // Close the segment with the words already recognized from partials.
+                            Vec::new()
                         }
                     };
 
@@ -1074,8 +1199,9 @@ impl TranscribePipeline {
                         continue;
                     }
 
-                    let (final_words_opt, published_item) = {
+                    let (final_words_opt, published_item, batch_tokens) = {
                         let mut st = state.lock();
+                        let batch_tokens = st.translator.supports_batch_tokens();
                         let sample_origin = st.sample_origin;
                         let current_langs = st.languages.clone();
                         let Some(seg) = st.active_segments.get_mut(&seg_key) else {
@@ -1176,6 +1302,7 @@ impl TranscribePipeline {
                                     String::new(),
                                     String::new(),
                                 )),
+                                batch_tokens,
                             )
                         } else {
                             let mut agreed = 0usize;
@@ -1269,6 +1396,7 @@ impl TranscribePipeline {
                                     locked_translated_prefix,
                                     active_clause_text,
                                 )),
+                                batch_tokens,
                             )
                         }
                     };
@@ -1300,7 +1428,6 @@ impl TranscribePipeline {
                                     target_lang: item.target_lang.clone(),
                                     epoch: item.epoch,
                                     lang_revision: rev,
-                                    translator: job.translator.clone(),
                                 });
                             }
                             enqueue_token_misses(
@@ -1311,7 +1438,7 @@ impl TranscribePipeline {
                                 &item.target_lang,
                                 item.epoch,
                                 rev,
-                                &job.translator,
+                                batch_tokens,
                             );
                         }
                         continue;
@@ -1327,13 +1454,12 @@ impl TranscribePipeline {
                             &item.target_lang,
                             item.epoch,
                             rev,
-                            &job.translator,
+                            batch_tokens,
                         );
                     }
                     if needs_sentence_translate {
                         let _ = translate_tx.try_send(TranslateJob {
                             item: item.clone(),
-                            translator: job.translator.clone(),
                         });
                     }
 
@@ -1349,7 +1475,6 @@ impl TranscribePipeline {
                             if s_idx < e_idx {
                                 let _ = speaker_tx.try_send(SpeakerJob {
                                     item,
-                                    translator: job.translator.clone(),
                                     speech_pcm: slice.samples[s_idx..e_idx].to_vec(),
                                     speech_start_sec: slice.speech_start as f64 / SAMPLE_RATE as f64,
                                     duration_sec,
@@ -1380,14 +1505,17 @@ impl TranscribePipeline {
             .name("mn-speaker".to_string())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
-                    let embedder = {
+                    let (embedder, batch_tokens) = {
                         let st = state.lock();
                         if job.item.epoch != epoch_ref.load(Ordering::SeqCst)
                             || !st.history.contains_key(&job.item.id)
                         {
                             continue;
                         }
-                        st.speaker_embedder.clone()
+                        (
+                            st.speaker_embedder.clone(),
+                            st.translator.supports_batch_tokens(),
+                        )
                     };
                     let Some(embedder) = embedder else { continue };
 
@@ -1585,7 +1713,7 @@ impl TranscribePipeline {
                                         &first_upd.target_lang,
                                         first_upd.epoch,
                                         rev,
-                                        &job.translator,
+                                        batch_tokens,
                                     );
                                     enqueue_token_misses(
                                         &token_tx,
@@ -1595,17 +1723,11 @@ impl TranscribePipeline {
                                         &second_item.target_lang,
                                         second_item.epoch,
                                         rev,
-                                        &job.translator,
+                                        batch_tokens,
                                     );
                                 }
-                                let _ = translate_tx.try_send(TranslateJob {
-                                    item: first_upd,
-                                    translator: job.translator.clone(),
-                                });
-                                let _ = translate_tx.try_send(TranslateJob {
-                                    item: second_item,
-                                    translator: job.translator.clone(),
-                                });
+                                let _ = translate_tx.try_send(TranslateJob { item: first_upd });
+                                let _ = translate_tx.try_send(TranslateJob { item: second_item });
                                 continue;
                             }
                         }
@@ -1657,6 +1779,8 @@ impl TranscribePipeline {
                 let state = self.state.clone();
                 let epoch_ref = self.epoch.clone();
                 let event_tx = self.event_tx.clone();
+                let gates = self.gates.clone();
+                let drain_expired = self.drain_deadline(TOKEN_DRAIN_GRACE);
 
                 thread::Builder::new()
                     .name(format!("mn-translate-partial-{idx}"))
@@ -1684,22 +1808,23 @@ impl TranscribePipeline {
                                 }
                             }
 
-                            let is_fresh_before = job.epoch == epoch_ref.load(Ordering::SeqCst)
+                            let is_fresh_before = !drain_expired()
+                                && job.epoch == epoch_ref.load(Ordering::SeqCst)
                                 && state.lock().languages.revision == job.lang_revision;
                             if !is_fresh_before {
                                 continue;
                             }
 
-                            let translated = job
-                                .translator
-                                .translate_partial(
+                            let translated = with_translator(&state, &gates, |translator| {
+                                translator.translate_partial(
                                     &job.active_clause_text,
                                     &job.source_lang,
                                     &job.target_lang,
                                 )
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string();
+                            })
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
 
                             if translated.is_empty() {
                                 continue;
@@ -1793,24 +1918,32 @@ impl TranscribePipeline {
             let state = self.state.clone();
             let epoch_ref = self.epoch.clone();
             let event_tx = self.event_tx.clone();
+            let gates = self.gates.clone();
+            let drain_expired = self.drain_deadline(TRANSLATE_DRAIN_GRACE);
 
             let handle = thread::Builder::new()
                 .name(format!("mn-translate-{worker_idx}"))
                 .spawn(move || {
+                    let mut last_failed = false;
                     while let Ok(job) = rx.recv() {
                         if job.item.epoch != epoch_ref.load(Ordering::SeqCst) {
                             continue;
                         }
-                        let translated = job
-                            .translator
-                            .translate(
-                                &job.item.english,
-                                &job.item.source_lang,
-                                &job.item.target_lang,
-                            )
+                        let translated = if last_failed && drain_expired() {
+                            String::new()
+                        } else {
+                            with_translator(&state, &gates, |translator| {
+                                translator.translate(
+                                    &job.item.english,
+                                    &job.item.source_lang,
+                                    &job.item.target_lang,
+                                )
+                            })
                             .unwrap_or_default()
                             .trim()
-                            .to_string();
+                            .to_string()
+                        };
+                        last_failed = translated.is_empty();
 
                         let updated = {
                             let mut st = state.lock();
@@ -1852,6 +1985,8 @@ impl TranscribePipeline {
             let glossary = self.glossary.clone();
             let in_flight = self.in_flight_tokens.clone();
             let event_tx = self.event_tx.clone();
+            let gates = self.gates.clone();
+            let drain_expired = self.drain_deadline(TOKEN_DRAIN_GRACE);
 
             let handle = thread::Builder::new()
                 .name(format!("mn-token-{worker_idx}"))
@@ -1871,7 +2006,8 @@ impl TranscribePipeline {
                             })
                             .collect();
 
-                        let is_fresh_before = job.epoch == epoch_ref.load(Ordering::SeqCst)
+                        let is_fresh_before = !drain_expired()
+                            && job.epoch == epoch_ref.load(Ordering::SeqCst)
                             && state.lock().languages.revision == job.lang_revision;
                         if !is_fresh_before {
                             let mut guard = in_flight.lock();
@@ -1897,16 +2033,16 @@ impl TranscribePipeline {
 
                         if uncached.len() == 1 {
                             let miss = uncached[0];
-                            let translated = job
-                                .translator
-                                .translate_token(
+                            let translated = with_translator(&state, &gates, |translator| {
+                                translator.translate_token(
                                     &miss.lookup_text,
                                     &job.source_lang,
                                     &job.target_lang,
                                 )
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string();
+                            })
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
                             if !translated.is_empty() {
                                 newly_translated.push((
                                     job.source_lang.clone(),
@@ -1919,14 +2055,14 @@ impl TranscribePipeline {
                         } else if uncached.len() > 1 {
                             let lookup_refs: Vec<&str> =
                                 uncached.iter().map(|m| m.lookup_text.as_str()).collect();
-                            let batch_out = job
-                                .translator
-                                .translate_tokens_batch(
+                            let batch_out = with_translator(&state, &gates, |translator| {
+                                translator.translate_tokens_batch(
                                     &lookup_refs,
                                     &job.source_lang,
                                     &job.target_lang,
                                 )
-                                .unwrap_or_default();
+                            })
+                            .unwrap_or_default();
                             for (miss, raw_tr) in uncached.iter().zip(batch_out.into_iter()) {
                                 let translated = raw_tr.trim().to_string();
                                 if !translated.is_empty() {
@@ -2058,7 +2194,7 @@ fn enqueue_token_misses(
     target_lang: &str,
     epoch: u64,
     lang_revision: u64,
-    translator: &Arc<dyn TranslatorPort>,
+    batch_tokens: bool,
 ) {
     if misses.is_empty() {
         return;
@@ -2085,7 +2221,7 @@ fn enqueue_token_misses(
         return;
     }
 
-    if translator.supports_batch_tokens() && fresh.len() > 1 {
+    if batch_tokens && fresh.len() > 1 {
         let mut iter = fresh.into_iter();
         loop {
             let mut chunk_misses = Vec::with_capacity(TOKEN_BATCH_MAX);
@@ -2103,7 +2239,6 @@ fn enqueue_token_misses(
                 target_lang: target_lang.to_string(),
                 epoch,
                 lang_revision,
-                translator: translator.clone(),
             };
             if token_tx.try_send(job).is_err() {
                 let mut guard = in_flight.lock();
@@ -2120,7 +2255,6 @@ fn enqueue_token_misses(
                 target_lang: target_lang.to_string(),
                 epoch,
                 lang_revision,
-                translator: translator.clone(),
             };
             if token_tx.try_send(job).is_err() {
                 in_flight.lock().remove(&flight_key);
@@ -2359,5 +2493,176 @@ mod tests {
                 "because customers are waiting"
             ))
         );
+    }
+
+    use crate::domain::{AudioSlice, ChannelRole, SpokenWord, SAMPLE_RATE};
+    use crate::ports::{SpeechEnginePort, TranslatorPort};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// Speech engine whose behaviour is a closure; counts how many instances are alive.
+    struct TestSpeech<F> {
+        alive: Arc<AtomicUsize>,
+        run: F,
+    }
+    impl<F: Fn() -> anyhow::Result<Vec<SpokenWord>> + Send + Sync + 'static> TestSpeech<F> {
+        fn new(alive: &Arc<AtomicUsize>, run: F) -> Arc<dyn SpeechEnginePort> {
+            alive.fetch_add(1, Ordering::SeqCst);
+            Arc::new(Self {
+                alive: alive.clone(),
+                run,
+            })
+        }
+    }
+    impl<F> Drop for TestSpeech<F> {
+        fn drop(&mut self) {
+            self.alive.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    impl<F: Fn() -> anyhow::Result<Vec<SpokenWord>> + Send + Sync> SpeechEnginePort for TestSpeech<F> {
+        fn model_name(&self) -> &str {
+            "test"
+        }
+        fn transcribe_words(&self, _: &[f32], _: &str, _: f64) -> anyhow::Result<Vec<SpokenWord>> {
+            (self.run)()
+        }
+    }
+
+    fn word(text: &str) -> SpokenWord {
+        SpokenWord {
+            text: text.to_string(),
+            start: 0.0,
+            end: 0.5,
+        }
+    }
+
+    fn final_slice(start: usize) -> AudioSlice {
+        AudioSlice {
+            speech_start: start,
+            audio_start: start,
+            speech_end: start + SAMPLE_RATE,
+            samples: vec![0.1; SAMPLE_RATE],
+            r#final: true,
+            continued: false,
+            channel_role: ChannelRole::Mixed,
+        }
+    }
+
+    fn pipeline_with(
+        speech: Arc<dyn SpeechEnginePort>,
+        translator: Arc<dyn TranslatorPort>,
+    ) -> super::TranscribePipeline {
+        let (tx, _) = crossbeam_channel::unbounded();
+        super::TranscribePipeline::new(speech, translator, None, tx)
+    }
+
+    #[test]
+    fn stalled_recognition_keeps_queued_audio_bounded() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let (release, wait) = crossbeam_channel::bounded::<()>(0);
+        let speech = TestSpeech::new(&alive, move || {
+            let _ = wait.recv();
+            Ok(vec![word(" hi")])
+        });
+        let pipeline = pipeline_with(speech, Arc::new(DummyTranslator));
+        pipeline.start_session(false);
+
+        const SUBMITTED: usize = 500;
+        for i in 0..SUBMITTED {
+            pipeline.begin_segment(i * SAMPLE_RATE, ChannelRole::Mixed);
+            pipeline.submit_slice(final_slice(i * SAMPLE_RATE));
+        }
+        let limit = super::DECODE_QUEUE_CAPACITY + super::DECODE_BACKLOG_MAX + 1;
+        {
+            let st = pipeline.state.lock();
+            assert!(st.active_segments.len() <= limit);
+            assert_eq!(st.active_segments.len() + st.dropped_segments, SUBMITTED);
+        }
+
+        drop(release);
+        let kept = pipeline.stop_session().len();
+        assert!(kept > 0 && kept <= limit);
+        assert!(pipeline.state.lock().active_segments.is_empty());
+    }
+
+    #[test]
+    fn failed_recognition_does_not_leak_active_segments() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let speech = TestSpeech::new(&alive, || anyhow::bail!("boom"));
+        let pipeline = pipeline_with(speech, Arc::new(DummyTranslator));
+        pipeline.start_session(false);
+        for i in 0..10 {
+            pipeline.begin_segment(i * SAMPLE_RATE, ChannelRole::Mixed);
+            pipeline.submit_slice(final_slice(i * SAMPLE_RATE));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pipeline.state.lock().active_segments.is_empty() {
+            assert!(Instant::now() < deadline, "failed segments stay active");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(pipeline.stop_session().is_empty());
+    }
+
+    #[test]
+    fn replacing_the_speech_engine_frees_the_old_one_before_loading() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let slow = || {
+            std::thread::sleep(Duration::from_millis(30));
+            Ok(vec![word(" hi")])
+        };
+        let pipeline = pipeline_with(TestSpeech::new(&alive, slow), Arc::new(DummyTranslator));
+        pipeline.start_session(false);
+        // Replace it while segments are being decoded and more are queued.
+        for i in 0..10 {
+            pipeline.begin_segment(i * SAMPLE_RATE, ChannelRole::Mixed);
+            pipeline.submit_slice(final_slice(i * SAMPLE_RATE));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        pipeline.replace_speech_engine(|| {
+            assert_eq!(alive.load(Ordering::SeqCst), 0, "old engine still in memory");
+            TestSpeech::new(&alive, slow)
+        });
+        assert_eq!(pipeline.stop_session().len(), 10, "queued speech was lost");
+        assert_eq!(alive.load(Ordering::SeqCst), 1);
+    }
+
+    /// Token lookups hang like an offline network; sentences translate normally.
+    struct HangingTokens;
+    impl TranslatorPort for HangingTokens {
+        fn provider_name(&self) -> &str {
+            "hanging"
+        }
+        fn translate(&self, text: &str, _: &str, _: &str) -> anyhow::Result<String> {
+            Ok(text.to_string())
+        }
+        fn translate_token(&self, _: &str, _: &str, _: &str) -> anyhow::Result<String> {
+            std::thread::sleep(Duration::from_millis(1000));
+            anyhow::bail!("timeout")
+        }
+        fn gloss(&self, _: &str, _: &str, _: &str) -> Vec<GlossEntry> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn stopping_is_not_held_up_by_queued_token_lookups() {
+        let alive = Arc::new(AtomicUsize::new(0));
+        let counter = AtomicUsize::new(0);
+        // Unknown words, so each needs its own lookup.
+        let speech = TestSpeech::new(&alive, move || {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            Ok((0..4).map(|k| word(&format!(" zq{n}x{k}"))).collect())
+        });
+        let pipeline = pipeline_with(speech, Arc::new(HangingTokens));
+        pipeline.start_session(false);
+        for i in 0..30 {
+            pipeline.begin_segment(i * SAMPLE_RATE, ChannelRole::Mixed);
+            pipeline.submit_slice(final_slice(i * SAMPLE_RATE));
+        }
+        // 120 lookups of 1 s on 6 workers would take 20 s.
+        let started = Instant::now();
+        assert_eq!(pipeline.stop_session().len(), 30);
+        assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
     }
 }

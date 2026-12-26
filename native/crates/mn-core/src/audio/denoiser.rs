@@ -75,6 +75,9 @@ pub struct NeuralDenoiser {
     state: Box<DenoiseState<'static>>,
     high_pass: BiquadHighPass,
     buffer_16k: Vec<f32>,
+    /// Denoised samples waiting for `process_exact_length`, primed with one frame of silence so
+    /// every block can be returned at full length without padding the denoiser input.
+    pending_out: Vec<f32>,
     frame_48k_in: [f32; RNNOISE_FRAME_SIZE],
     frame_48k_out: [f32; RNNOISE_FRAME_SIZE],
     last_16k_sample: f32,
@@ -87,6 +90,7 @@ impl NeuralDenoiser {
             state: DenoiseState::new(),
             high_pass: BiquadHighPass::new(75.0, RNNOISE_SAMPLE_RATE as f32),
             buffer_16k: Vec::with_capacity(SAMPLES_16K_PER_FRAME * 2),
+            pending_out: vec![0.0; SAMPLES_16K_PER_FRAME],
             frame_48k_in: [0.0; RNNOISE_FRAME_SIZE],
             frame_48k_out: [0.0; RNNOISE_FRAME_SIZE],
             last_16k_sample: 0.0,
@@ -102,6 +106,8 @@ impl NeuralDenoiser {
         self.state = DenoiseState::new();
         self.high_pass.reset();
         self.buffer_16k.clear();
+        self.pending_out.clear();
+        self.pending_out.resize(SAMPLES_16K_PER_FRAME, 0.0);
         self.frame_48k_in.fill(0.0);
         self.frame_48k_out.fill(0.0);
         self.last_16k_sample = 0.0;
@@ -180,27 +186,17 @@ impl NeuralDenoiser {
     }
 
     /// Process a block of 16 kHz audio and return an equal-length output vector.
-    /// Any sub-10ms remainder from the buffer is temporarily interpolated and denoised
-    /// so the output length exactly matches `input.len()`.
+    ///
+    /// Sub-10ms remainders stay buffered until the next block completes them, so the denoiser
+    /// always sees the original continuous signal. The output is delayed by one 10ms frame.
     pub fn process_exact_length(&mut self, input: &[f32]) -> (Vec<f32>, f32) {
         if input.is_empty() {
             return (Vec::new(), self.latest_vad_prob);
         }
 
-        let (mut out, vad) = self.process_16k(input);
-
-        // If there are still samples in buffer_16k, we don't drop them, but if caller
-        // needs exact alignment per block, we pad the remainder to one subframe.
-        if out.len() < input.len() && !self.buffer_16k.is_empty() {
-            let needed = SAMPLES_16K_PER_FRAME - self.buffer_16k.len();
-            let pad = vec![*self.buffer_16k.last().unwrap_or(&0.0); needed];
-            let remainder_len = self.buffer_16k.len();
-            let (extra, _) = self.process_16k(&pad);
-            if !extra.is_empty() {
-                out.extend_from_slice(&extra[..remainder_len.min(extra.len())]);
-            }
-        }
-
+        let (denoised, vad) = self.process_16k(input);
+        self.pending_out.extend_from_slice(&denoised);
+        let out: Vec<f32> = self.pending_out.drain(..input.len()).collect();
         (out, vad)
     }
 
@@ -286,6 +282,31 @@ mod tests {
         // Speech tone should remain clearly audible
         assert!(out_rms > 0.1, "Speech tone should be preserved: out_rms={out_rms}");
         assert!(vad >= 0.0, "VAD probability should be valid: {vad}");
+    }
+
+    #[test]
+    fn blocks_not_aligned_to_frames_lose_no_audio() {
+        // 1024-sample capture blocks are not a multiple of the 160-sample denoiser frame.
+        let signal: Vec<f32> = (0..1024 * 20)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                (2.0 * PI * 220.0 * t).sin() * 0.3 * (2.0 * PI * 3.0 * t).sin().abs()
+            })
+            .collect();
+
+        let (continuous, _) = NeuralDenoiser::new().process_16k(&signal);
+        let mut blockwise_denoiser = NeuralDenoiser::new();
+        let mut blockwise = Vec::new();
+        for block in signal.chunks(1024) {
+            let (out, _) = blockwise_denoiser.process_exact_length(block);
+            assert_eq!(out.len(), block.len());
+            blockwise.extend(out);
+        }
+
+        let delayed = &blockwise[SAMPLES_16K_PER_FRAME..];
+        let shared = delayed.len().min(continuous.len());
+        assert_eq!(delayed[..shared], continuous[..shared]);
+        assert!(blockwise_denoiser.pending_out.len() <= SAMPLES_16K_PER_FRAME);
     }
 
     #[test]

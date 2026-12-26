@@ -339,4 +339,81 @@ mod tests {
         let hits_old = repo.search_transcripts("basis", 10).unwrap();
         assert!(hits_old.is_empty());
     }
+
+    fn segment(session_id: &str, segment_id: u64, speaker: &str, color: &str) -> TranscriptSegmentRecord {
+        TranscriptSegmentRecord {
+            id: None,
+            session_id: session_id.to_string(),
+            segment_id,
+            speaker_id: Some(speaker.to_string()),
+            speaker_label: Some(speaker.to_string()),
+            speaker_color: Some(color.to_string()),
+            channel: ChannelRole::Loopback,
+            start_ms: segment_id as i64 * 1000,
+            end_ms: segment_id as i64 * 1000 + 900,
+            duration_ms: 900,
+            text: format!("segment number {segment_id}"),
+            translation: None,
+            revision: 1,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn stopping_the_worker_writes_everything_already_queued() {
+        let repo = setup_test_db();
+        let mut worker =
+            StorageWorker::spawn_with_config(Arc::clone(&repo), 5, Duration::from_secs(60));
+        let handle = worker.handle();
+        handle.start_session(SessionRecord::new("s", "Long", "en", "id"));
+        for i in 1..=2000 {
+            handle.upsert_segment(segment("s", i, "spk_1", "#111111"));
+        }
+        handle.end_session("s", 42);
+        worker.stop();
+        assert_eq!(repo.count_segments("s").unwrap(), 2000);
+        assert_eq!(repo.get_session("s").unwrap().unwrap().ended_at, Some(42));
+    }
+
+    #[test]
+    fn one_invalid_segment_does_not_discard_the_rest_of_the_batch() {
+        let repo = setup_test_db();
+        repo.create_session(&SessionRecord::new("s", "Ok", "en", "id")).unwrap();
+        let mut worker =
+            StorageWorker::spawn_with_config(Arc::clone(&repo), 50, Duration::from_secs(60));
+        let handle = worker.handle();
+        handle.upsert_segment(segment("s", 1, "spk_1", "#111111"));
+        handle.upsert_segment(segment("missing_session", 2, "spk_1", "#111111"));
+        handle.upsert_segment(segment("s", 3, "spk_1", "#111111"));
+        worker.stop();
+        assert_eq!(repo.count_segments("s").unwrap(), 2);
+    }
+
+    #[test]
+    fn search_accepts_quotes_and_fts_operators() {
+        let repo = setup_test_db();
+        repo.create_session(&SessionRecord::new("s", "Ok", "en", "id")).unwrap();
+        repo.upsert_segments_batch(&[segment("s", 1, "spk_1", "#111111")]).unwrap();
+        for query in ["\"", "say \"hi", "\"number\" AND", "a* OR (", "NEAR("] {
+            repo.search_transcripts(query, 10)
+                .unwrap_or_else(|err| panic!("query {query:?} failed: {err}"));
+        }
+        assert_eq!(repo.search_transcripts("number", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn merged_speaker_takes_the_target_color() {
+        let repo = setup_test_db();
+        repo.create_session(&SessionRecord::new("s", "Ok", "en", "id")).unwrap();
+        repo.upsert_segments_batch(&[
+            segment("s", 1, "spk_1", "#111111"),
+            segment("s", 2, "spk_2", "#222222"),
+        ])
+        .unwrap();
+        repo.merge_speakers("s", "spk_1", "spk_2", "spk_2").unwrap();
+        for seg in repo.get_segments("s").unwrap() {
+            assert_eq!(seg.speaker_label.as_deref(), Some("spk_2"));
+            assert_eq!(seg.speaker_color.as_deref(), Some("#222222"));
+        }
+    }
 }

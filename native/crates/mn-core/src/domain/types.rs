@@ -175,6 +175,9 @@ pub struct SpeakerSummary {
 
 #[derive(Debug, Clone)]
 pub enum PipelineEvent {
+    /// Captions after this event belong to `session_id`. Travels in the same queue as the captions
+    /// so late events of a previous session are never attributed to the next one.
+    SessionStarted { session_id: String },
     CaptionPartial(CaptionItem),
     CaptionAdded(CaptionItem),
     CaptionUpdated(CaptionItem),

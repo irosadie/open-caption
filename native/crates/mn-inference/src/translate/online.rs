@@ -318,11 +318,18 @@ impl TranslatorPort for OnlineTranslator {
 
         for chunk in uncached_order.chunks(TOKEN_BATCH_CHUNK) {
             let joined = chunk.join("\n");
-            let parsed = self
-                .translate_google_gtx_token(&joined, source_lang, target_lang, GOOGLE_FULL_TIMEOUT)
-                .and_then(|raw| parse_batch_lines(&raw, chunk.len()));
+            let Some(raw) = self.translate_google_gtx_token(
+                &joined,
+                source_lang,
+                target_lang,
+                GOOGLE_FULL_TIMEOUT,
+            ) else {
+                // Offline or rate limited: retrying token by token would only stall this worker
+                // for up to `chunk.len()` more timeouts. Later captions will look them up again.
+                break;
+            };
 
-            if let Some(lines) = parsed {
+            if let Some(lines) = parse_batch_lines(&raw, chunk.len()) {
                 let mut to_cache = Vec::with_capacity(chunk.len());
                 for (tok, translated) in chunk.iter().zip(lines) {
                     if !translated.is_empty() {

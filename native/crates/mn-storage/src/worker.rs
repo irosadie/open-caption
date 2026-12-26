@@ -151,12 +151,11 @@ impl StorageWorker {
     ) -> Self {
         let (tx, rx) = unbounded::<StorageCommand>();
         let running = Arc::new(AtomicBool::new(true));
-        let running_clone = Arc::clone(&running);
 
         let join_handle = thread::Builder::new()
             .name("mn-storage-worker".to_string())
             .spawn(move || {
-                worker_loop(repo, rx, running_clone, batch_max_size, flush_interval);
+                worker_loop(repo, rx, batch_max_size, flush_interval);
             })
             .expect("Failed to spawn mn-storage-worker thread");
 
@@ -187,7 +186,6 @@ impl Drop for StorageWorker {
 fn worker_loop<R: HistoryRepositoryPort>(
     repo: Arc<R>,
     rx: Receiver<StorageCommand>,
-    running: Arc<AtomicBool>,
     batch_max_size: usize,
     flush_interval: Duration,
 ) {
@@ -203,6 +201,15 @@ fn worker_loop<R: HistoryRepositoryPort>(
             batch.sort_by_key(|s| (s.start_ms, s.segment_id));
             if let Err(err) = repo.upsert_segments_batch(&batch) {
                 error!("Failed to write transcript segments batch to SQLite: {err}");
+                // One bad row rolls back the whole transaction, so save the others one by one.
+                for segment in &batch {
+                    if let Err(err) = repo.upsert_segments_batch(std::slice::from_ref(segment)) {
+                        error!(
+                            "Lost transcript segment {} #{}: {err}",
+                            segment.session_id, segment.segment_id
+                        );
+                    }
+                }
             }
         }
         if !gbuf.is_empty() {
@@ -218,7 +225,8 @@ fn worker_loop<R: HistoryRepositoryPort>(
 
     let mut shutdown_requested = false;
 
-    while running.load(Ordering::SeqCst) && !shutdown_requested {
+    // Shutdown is an ordinary queued command, so everything sent before it is still written.
+    while !shutdown_requested {
         let has_pending = !buffer.is_empty() || !glossary_buffer.is_empty();
         let first_cmd = if has_pending {
             let timeout = flush_interval.saturating_sub(last_flush.elapsed());

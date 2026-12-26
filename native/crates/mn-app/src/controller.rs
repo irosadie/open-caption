@@ -1,8 +1,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -62,33 +65,31 @@ thread_local! {
     static OVERLAY_HUD: RefCell<Option<OverlayHudWindow>> = const { RefCell::new(None) };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DbSegmentFingerprint {
-    session_id: String,
-    text: String,
-    translation: String,
-    speaker_id: Option<String>,
-    speaker_label: Option<String>,
-    speaker_color: Option<String>,
-    start_ms: i64,
-    end_ms: i64,
-    duration_ms: i64,
+/// Hash of every persisted column. Keeping only the hash avoids holding a third copy of the whole
+/// transcript in memory just to skip redundant writes.
+fn segment_fingerprint(rec: &TranscriptSegmentRecord) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (
+        &rec.session_id,
+        &rec.text,
+        &rec.translation,
+        &rec.speaker_id,
+        &rec.speaker_label,
+        &rec.speaker_color,
+        (rec.start_ms, rec.end_ms, rec.duration_ms),
+    )
+        .hash(&mut hasher);
+    hasher.finish()
 }
 
-impl DbSegmentFingerprint {
-    fn from_record(rec: &TranscriptSegmentRecord) -> Self {
-        Self {
-            session_id: rec.session_id.clone(),
-            text: rec.text.clone(),
-            translation: rec.translation.clone().unwrap_or_default(),
-            speaker_id: rec.speaker_id.clone(),
-            speaker_label: rec.speaker_label.clone(),
-            speaker_color: rec.speaker_color.clone(),
-            start_ms: rec.start_ms,
-            end_ms: rec.end_ms,
-            duration_ms: rec.duration_ms,
-        }
-    }
+type ResolvedModel = (String, PathBuf);
+
+/// The models currently held in memory. `None` means "load again on the next apply".
+#[derive(Default)]
+struct LoadedModels {
+    speech: Option<ResolvedModel>,
+    translation: Option<(String, Option<PathBuf>)>,
+    speaker: Option<ResolvedModel>,
 }
 
 struct ControllerData {
@@ -125,6 +126,10 @@ pub struct AppController {
     ui_theme_preferences: UiThemePreferenceStore,
     history_sessions_req_seq: AtomicU64,
     history_captions_req_seq: AtomicU64,
+    loaded_models: Mutex<LoadedModels>,
+    /// A background stop is still finishing the transcript.
+    stopping: AtomicBool,
+    shut_down: AtomicBool,
 }
 
 impl AppController {
@@ -158,9 +163,18 @@ impl AppController {
         let registry = Arc::new(Mutex::new(ModelRegistry::new()?));
         let capture = Arc::new(Mutex::new(NativeAudioCapture::new()));
 
+        let mut loaded_models = LoadedModels::default();
         let (speech, translator, embedder) = {
             let reg = registry.lock();
-            Self::build_engines_locked(&reg)
+            let active = reg.active();
+            let speech_model = reg.resolve_speech_model(&active.speech);
+            let translation_model = reg.resolve_translation_model(&active.translation);
+            let speaker_model = reg.resolve_speaker_onnx(&active.speaker);
+            (
+                Self::load_speech(&active.speech, speech_model, &mut loaded_models),
+                Self::load_translator(translation_model, &mut loaded_models),
+                Self::load_embedder(speaker_model, &mut loaded_models),
+            )
         };
 
         let (event_tx, event_rx) = unbounded::<PipelineEvent>();
@@ -181,16 +195,8 @@ impl AppController {
             }
         }
 
+        // The database row is only created once a recording starts.
         let initial_session_id = uuid::Uuid::new_v4().to_string();
-        let languages = pipeline.languages();
-        let session = SessionRecord::new(
-            &initial_session_id,
-            format!("Meeting {}", chrono::Local::now().format("%Y-%m-%d %H:%M")),
-            &languages.source,
-            &languages.target,
-        );
-        storage_handle.start_session(session);
-
         let controller = Arc::new(Self {
             capture,
             registry,
@@ -223,6 +229,9 @@ impl AppController {
             ui_theme_preferences,
             history_sessions_req_seq: AtomicU64::new(0),
             history_captions_req_seq: AtomicU64::new(0),
+            loaded_models: Mutex::new(loaded_models),
+            stopping: AtomicBool::new(false),
+            shut_down: AtomicBool::new(false),
         });
 
         Ok((controller, event_rx))
@@ -339,59 +348,67 @@ impl AppController {
         Self::set_overlay_theme(mode, is_dark);
     }
 
-    fn build_engines_locked(
-        reg: &ModelRegistry,
-    ) -> (
-        Arc<dyn SpeechEnginePort>,
-        Arc<dyn TranslatorPort>,
-        Option<Arc<dyn SpeakerEmbedderPort>>,
-    ) {
-        let active = reg.active();
-
-        let speech: Arc<dyn SpeechEnginePort> = match reg.resolve_speech_model(&active.speech) {
-            Some((id, path)) => {
-                let loaded: Result<Arc<dyn SpeechEnginePort>> = if id == PARAKEET_MODEL_ID {
-                    path.parent()
-                        .ok_or_else(|| anyhow::anyhow!("Folder Parakeet tidak ditemukan"))
-                        .and_then(|dir| ParakeetOnnxEngine::load(dir, &id))
-                        .map(|engine| Arc::new(engine) as Arc<dyn SpeechEnginePort>)
-                } else {
-                    WhisperEngine::load(&path, &id)
-                        .map(|engine| Arc::new(engine) as Arc<dyn SpeechEnginePort>)
-                };
-                match loaded {
-                    Ok(engine) => engine,
-                    Err(err) => {
-                        warn!("Gagal memuat speech engine ({id}): {err}");
-                        Arc::new(UnloadedSpeechEngine::new(format!("{id} (gagal dimuat)")))
-                    }
-                }
-            }
-            None => Arc::new(UnloadedSpeechEngine::new(format!(
-                "{} (belum ada model terunduh)",
-                active.speech
-            ))),
+    fn load_speech(
+        choice: &str,
+        model: Option<ResolvedModel>,
+        loaded: &mut LoadedModels,
+    ) -> Arc<dyn SpeechEnginePort> {
+        loaded.speech = None;
+        let Some((id, path)) = model else {
+            return Arc::new(UnloadedSpeechEngine::new(format!(
+                "{choice} (belum ada model terunduh)"
+            )));
         };
+        let result: Result<Arc<dyn SpeechEnginePort>> = if id == PARAKEET_MODEL_ID {
+            path.parent()
+                .ok_or_else(|| anyhow::anyhow!("Folder Parakeet tidak ditemukan"))
+                .and_then(|dir| ParakeetOnnxEngine::load(dir, &id))
+                .map(|engine| Arc::new(engine) as Arc<dyn SpeechEnginePort>)
+        } else {
+            WhisperEngine::load(&path, &id)
+                .map(|engine| Arc::new(engine) as Arc<dyn SpeechEnginePort>)
+        };
+        match result {
+            Ok(engine) => {
+                loaded.speech = Some((id, path));
+                engine
+            }
+            Err(err) => {
+                warn!("Gagal memuat speech engine ({id}): {err}");
+                Arc::new(UnloadedSpeechEngine::new(format!("{id} (gagal dimuat)")))
+            }
+        }
+    }
 
-        let (trans_id, trans_path) = reg.resolve_translation_model(&active.translation);
+    fn load_translator(
+        model: (String, Option<PathBuf>),
+        loaded: &mut LoadedModels,
+    ) -> Arc<dyn TranslatorPort> {
         let translator = mn_inference::translate::create_translator(
-            &trans_id,
-            trans_path.as_deref().and_then(|p| p.parent()),
+            &model.0,
+            model.1.as_deref().and_then(|p| p.parent()),
         );
+        // `create_translator` falls back to another provider when the model cannot be loaded.
+        loaded.translation = (translator.provider_name() == model.0).then_some(model);
+        translator
+    }
 
-        let embedder: Option<Arc<dyn SpeakerEmbedderPort>> =
-            match reg.resolve_speaker_onnx(&active.speaker) {
-                Some((id, path)) => match OnnxSpeakerEmbedder::load(&path, &id) {
-                    Ok(emb) => Some(Arc::new(emb)),
-                    Err(err) => {
-                        warn!("Gagal memuat ONNX speaker embedder ({id}): {err}");
-                        None
-                    }
-                },
-                None => None,
-            };
-
-        (speech, translator, embedder)
+    fn load_embedder(
+        model: Option<ResolvedModel>,
+        loaded: &mut LoadedModels,
+    ) -> Option<Arc<dyn SpeakerEmbedderPort>> {
+        loaded.speaker = None;
+        let (id, path) = model?;
+        match OnnxSpeakerEmbedder::load(&path, &id) {
+            Ok(embedder) => {
+                loaded.speaker = Some((id, path));
+                Some(Arc::new(embedder))
+            }
+            Err(err) => {
+                warn!("Gagal memuat ONNX speaker embedder ({id}): {err}");
+                None
+            }
+        }
     }
 
     pub fn active_summary_text(&self) -> String {
@@ -417,14 +434,101 @@ impl AppController {
         )
     }
 
+    /// Bring the loaded models in line with the current selection. Only models whose selection
+    /// changed are touched, and each old model is freed before its replacement is loaded, so
+    /// switching never holds two multi-gigabyte models at once.
     pub fn reload_engines_into_pipeline(&self) {
-        let (speech, translator, embedder) = {
+        let mut loaded = self.loaded_models.lock();
+        // Resolve under the registry lock but load without it: the UI thread needs the registry.
+        let (speech_choice, speech, translation, speaker) = {
             let reg = self.registry.lock();
-            Self::build_engines_locked(&reg)
+            let active = reg.active();
+            (
+                active.speech.clone(),
+                reg.resolve_speech_model(&active.speech),
+                reg.resolve_translation_model(&active.translation),
+                reg.resolve_speaker_onnx(&active.speaker),
+            )
         };
-        self.pipeline.set_speech_engine(speech);
-        self.pipeline.set_translator(translator);
-        self.pipeline.set_speaker_embedder(embedder);
+        if speech.is_none() || loaded.speech != speech {
+            self.pipeline
+                .replace_speech_engine(|| Self::load_speech(&speech_choice, speech, &mut loaded));
+        }
+        if loaded.translation.as_ref() != Some(&translation) {
+            self.pipeline
+                .replace_translator(|| Self::load_translator(translation, &mut loaded));
+        }
+        if loaded.speaker != speaker || speaker.is_none() {
+            self.pipeline
+                .replace_speaker_embedder(|| Self::load_embedder(speaker, &mut loaded));
+        }
+    }
+
+    /// Stop capturing now and finish the transcript on a background thread: decoding what is still
+    /// queued and re-clustering a long session can take seconds. `on_finished` runs on the UI thread
+    /// with the number of captions. Returns false if a stop is already in progress.
+    fn stop_recording(
+        self: &Arc<Self>,
+        win: &AppWindow,
+        on_finished: impl FnOnce(&Arc<Self>, &AppWindow, usize) + Send + 'static,
+    ) -> bool {
+        if self.stopping.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        self.capture.lock().stop();
+        let ended_at = chrono::Utc::now().timestamp_millis();
+        let session_id = {
+            let mut guard = self.data.lock();
+            guard.mic_check_active = false;
+            guard.smoothed_system_level = 0.0;
+            guard.smoothed_mic_level = 0.0;
+            guard.current_session_id.clone()
+        };
+        win.set_is_recording(false);
+        win.set_mic_check_active(false);
+        win.set_audio_level(0.0);
+        win.set_system_audio_level(0.0);
+        win.set_mic_level(0.0);
+        win.set_notification_text(SharedString::from(
+            self.localized_text("Finishing transcript…"),
+        ));
+
+        let ctrl = Arc::clone(self);
+        let ui_weak = win.as_weak();
+        thread::spawn(move || {
+            let count = ctrl.pipeline.stop_session().len();
+            ctrl.storage_handle.end_session(&session_id, ended_at);
+            let _ = slint::invoke_from_event_loop(move || {
+                ctrl.stopping.store(false, Ordering::Release);
+                if let Some(win) = ui_weak.upgrade() {
+                    on_finished(&ctrl, &win, count);
+                }
+            });
+        });
+        true
+    }
+
+    /// Save everything and release the models before the process exits. Safe to call repeatedly.
+    pub fn shutdown(&self) {
+        if self.shut_down.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.capture.lock().stop();
+        // Also when a background stop is under way: `stop_session` waits for it to finish.
+        if self.pipeline.session_active() || self.stopping.load(Ordering::Acquire) {
+            let ended_at = chrono::Utc::now().timestamp_millis();
+            let session_id = self.data.lock().current_session_id.clone();
+            // The event pump may not get to run again, so persist the final captions directly.
+            for item in self.pipeline.stop_session() {
+                self.storage_handle
+                    .upsert_segment(segment_record(&session_id, &item));
+            }
+            self.storage_handle.end_session(&session_id, ended_at);
+        }
+        self._storage_worker.lock().stop();
+        self.pipeline
+            .replace_speech_engine(|| Arc::new(UnloadedSpeechEngine::new("shutdown")));
+        info!("Shutdown complete: transcript saved, models released");
     }
 
     fn selected_device_ids(&self, ui: &AppWindow) -> (Option<String>, Option<String>) {
@@ -1613,6 +1717,9 @@ impl AppController {
     }
 
     fn handle_devices_changed(self: &Arc<Self>, win: &AppWindow) {
+        if self.stopping.load(Ordering::Acquire) {
+            return;
+        }
         let (primary_id, primary_name, primary_is_system, secondary_id) =
             self.resolve_selected_devices(win);
 
@@ -1686,11 +1793,7 @@ impl AppController {
                 );
             }
             Err(err) => {
-                let _ = self.pipeline.stop_session();
-                win.set_is_recording(false);
-                win.set_audio_level(0.0);
-                win.set_system_audio_level(0.0);
-                win.set_mic_level(0.0);
+                self.stop_recording(win, |ctrl, win, count| ctrl.show_final_timeline(win, count));
                 let msg = self.localized_format(
                     "Failed to switch audio: {error}",
                     &[("error", &err.to_string())],
@@ -1727,17 +1830,21 @@ impl AppController {
         self.sync_overlay(win);
     }
 
-    fn handle_new_meeting(&self, win: &AppWindow) {
-        if self.pipeline.session_active() {
-            self.capture.lock().stop();
-            let _ = self.pipeline.stop_session();
-            let old_session_id = self.data.lock().current_session_id.clone();
-            self.storage_handle
-                .end_session(&old_session_id, chrono::Utc::now().timestamp_millis());
-        } else {
-            self.stop_mic_check(win);
-        }
+    fn show_final_timeline(&self, win: &AppWindow, count: usize) {
+        let items = self.pipeline.recent_history(LIVE_TIMELINE_WINDOW_SIZE);
+        Self::replace_timeline(win, &items, count);
+    }
 
+    fn handle_new_meeting(self: &Arc<Self>, win: &AppWindow) {
+        if self.pipeline.session_active() {
+            self.stop_recording(win, |ctrl, win, _| ctrl.begin_new_meeting(win));
+        } else if !self.stopping.load(Ordering::Acquire) {
+            self.stop_mic_check(win);
+            self.begin_new_meeting(win);
+        }
+    }
+
+    fn begin_new_meeting(&self, win: &AppWindow) {
         self.reset_meeting_view(win);
 
         let new_session_id = uuid::Uuid::new_v4().to_string();
@@ -1760,27 +1867,16 @@ impl AppController {
         allow_permission_prompt: bool,
     ) {
         if self.pipeline.session_active() {
-            self.capture.lock().stop();
-            let items = self.pipeline.stop_session();
-            let session_id = self.data.lock().current_session_id.clone();
-            self.storage_handle
-                .end_session(&session_id, chrono::Utc::now().timestamp_millis());
-            {
-                let mut guard = self.data.lock();
-                guard.mic_check_active = false;
-                guard.smoothed_system_level = 0.0;
-                guard.smoothed_mic_level = 0.0;
-            }
-            win.set_is_recording(false);
-            win.set_mic_check_active(false);
-            win.set_audio_level(0.0);
-            win.set_system_audio_level(0.0);
-            win.set_mic_level(0.0);
-            Self::replace_timeline(win, &items, items.len());
-            win.set_notification_text(SharedString::from(self.localized_format(
-                "Session stopped ({count} segments).",
-                &[("count", &items.len().to_string())],
-            )));
+            self.stop_recording(win, |ctrl, win, count| {
+                ctrl.show_final_timeline(win, count);
+                win.set_notification_text(SharedString::from(ctrl.localized_format(
+                    "Session stopped ({count} segments).",
+                    &[("count", &count.to_string())],
+                )));
+            });
+            return;
+        }
+        if self.stopping.load(Ordering::Acquire) {
             return;
         }
 
@@ -1866,6 +1962,9 @@ impl AppController {
             &languages.target,
         );
         self.storage_handle.start_session(session);
+        let _ = self.event_tx.send(PipelineEvent::SessionStarted {
+            session_id: new_session_id.clone(),
+        });
 
         let dual_input = secondary_id
             .as_deref()
@@ -1895,6 +1994,7 @@ impl AppController {
             }
             Err(err) => {
                 let _ = self.pipeline.stop_session();
+                self.discard_unused_session(new_session_id);
                 win.set_is_recording(false);
                 win.set_audio_level(0.0);
                 win.set_system_audio_level(0.0);
@@ -1907,6 +2007,17 @@ impl AppController {
                 error!("Audio start failed: {err}");
             }
         }
+    }
+
+    /// Remove the row of a recording that never produced audio.
+    fn discard_unused_session(self: &Arc<Self>, session_id: String) {
+        let ctrl = Arc::clone(self);
+        thread::spawn(move || {
+            ctrl.storage_handle.flush_sync();
+            if let Err(err) = ctrl.repository.delete_session(&session_id) {
+                warn!("Failed to remove unused session {session_id}: {err}");
+            }
+        });
     }
 
     #[cfg(target_os = "macos")]
@@ -2146,19 +2257,13 @@ impl AppController {
 
     fn persist_segment_if_changed(
         &self,
-        persisted: &mut HashMap<u64, DbSegmentFingerprint>,
+        persisted: &mut HashMap<u64, u64>,
+        session_id: &str,
         item: &CaptionItem,
     ) {
-        let session_id = self.data.lock().current_session_id.clone();
-        let channel = if item.speaker_id.as_deref() == Some(LOCAL_SELF_ID) {
-            ChannelRole::Mic
-        } else {
-            ChannelRole::Loopback
-        };
-        let rec = TranscriptSegmentRecord::from_caption_item(&session_id, item, channel);
-        let fp = DbSegmentFingerprint::from_record(&rec);
-        if persisted.get(&item.id) != Some(&fp) {
-            persisted.insert(item.id, fp);
+        let rec = segment_record(session_id, item);
+        let fingerprint = segment_fingerprint(&rec);
+        if persisted.insert(item.id, fingerprint) != Some(fingerprint) {
             self.storage_handle.upsert_segment(rec);
         }
     }
@@ -2168,7 +2273,8 @@ impl AppController {
         thread::Builder::new()
             .name("mn-ui-events".to_string())
             .spawn(move || {
-                let mut persisted_segments: HashMap<u64, DbSegmentFingerprint> = HashMap::new();
+                let mut persisted_segments: HashMap<u64, u64> = HashMap::new();
+                let mut session_id = ctrl.data.lock().current_session_id.clone();
                 let mut pending_audio: HashMap<ChannelRole, f32> = HashMap::new();
                 let mut last_audio_ui_at = Instant::now() - AUDIO_LEVEL_UI_INTERVAL;
 
@@ -2188,6 +2294,10 @@ impl AppController {
 
                     for evt in raw_batch {
                         match evt {
+                            PipelineEvent::SessionStarted { session_id: started } => {
+                                session_id = started;
+                                persisted_segments = HashMap::new();
+                            }
                             PipelineEvent::GlossaryCached(entries) => {
                                 ctrl.storage_handle.cache_glossary_entries(entries);
                             }
@@ -2210,11 +2320,19 @@ impl AppController {
                                 }
                             }
                             PipelineEvent::CaptionAdded(item) => {
-                                ctrl.persist_segment_if_changed(&mut persisted_segments, &item);
+                                ctrl.persist_segment_if_changed(
+                                    &mut persisted_segments,
+                                    &session_id,
+                                    &item,
+                                );
                                 ui_batch.push(PipelineEvent::CaptionAdded(item));
                             }
                             PipelineEvent::CaptionUpdated(item) => {
-                                ctrl.persist_segment_if_changed(&mut persisted_segments, &item);
+                                ctrl.persist_segment_if_changed(
+                                    &mut persisted_segments,
+                                    &session_id,
+                                    &item,
+                                );
                                 let id = item.id;
                                 if let Some(&pos) = updated_pos.get(&id) {
                                     ui_batch[pos] = PipelineEvent::CaptionUpdated(item);
@@ -2347,6 +2465,7 @@ impl AppController {
             }
             PipelineEvent::LanguagesChanged(_) => {}
             PipelineEvent::GlossaryCached(_) => {}
+            PipelineEvent::SessionStarted { .. } => {}
         }
     }
 
@@ -2989,6 +3108,15 @@ impl AppController {
             });
         });
     }
+}
+
+fn segment_record(session_id: &str, item: &CaptionItem) -> TranscriptSegmentRecord {
+    let channel = if item.speaker_id.as_deref() == Some(LOCAL_SELF_ID) {
+        ChannelRole::Mic
+    } else {
+        ChannelRole::Loopback
+    };
+    TranscriptSegmentRecord::from_caption_item(session_id, item, channel)
 }
 
 fn format_session_date(millis: i64) -> String {

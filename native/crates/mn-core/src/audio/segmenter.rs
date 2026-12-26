@@ -7,7 +7,9 @@ use parking_lot::Mutex;
 use crate::audio::denoiser::NeuralDenoiser;
 use crate::domain::{AudioSlice, ChannelRole, SAMPLE_RATE};
 
-pub const ECHO_WINDOW: Duration = Duration::from_millis(150);
+/// How long after a loopback block a quieter microphone block still counts as its echo
+/// (150 ms of acoustic/driver delay plus one 64 ms capture block).
+pub const ECHO_WINDOW: Duration = Duration::from_millis(214);
 const PREROLL_BLOCKS: usize = 5;
 
 #[derive(Debug, Clone)]
@@ -104,7 +106,7 @@ struct SegmenterInner {
     secondary: ChannelState,
     primary_denoiser: NeuralDenoiser,
     secondary_denoiser: NeuralDenoiser,
-    loopback_history: VecDeque<(usize, f32, Instant)>,
+    loopback_history: VecDeque<(f32, Instant)>,
     echo_suppressed_blocks: usize,
 }
 
@@ -208,25 +210,22 @@ impl DualAudioSegmenter {
             echo_suppressed_blocks,
         } = &mut *inner;
 
-        let max_sample_diff = (0.15 * SAMPLE_RATE as f64) as usize;
-
         if role == ChannelRole::Loopback && raw_rms > self.config.energy_threshold {
             if loopback_history.len() >= 24 {
                 loopback_history.pop_front();
             }
-            loopback_history.push_back((primary.cursor, raw_rms, now));
+            loopback_history.push_back((raw_rms, now));
         }
 
         let is_mic_echo = if role == ChannelRole::Mic && raw_rms > self.config.energy_threshold {
             let mut matched_rms = 0.0f32;
-            let mic_start = secondary.cursor;
-            for (lb_start, lb_rms, lb_time) in loopback_history.iter().rev() {
-                if now.saturating_duration_since(*lb_time) > ECHO_WINDOW * 2 {
-                    continue;
+            // Match by arrival time, not by sample cursor: the two streams start at different
+            // moments and drift apart, so their cursors never line up in a real recording.
+            for (lb_rms, lb_time) in loopback_history.iter().rev() {
+                if now.saturating_duration_since(*lb_time) > ECHO_WINDOW {
+                    break;
                 }
-                if mic_start.abs_diff(*lb_start) <= max_sample_diff {
-                    matched_rms = matched_rms.max(*lb_rms);
-                }
+                matched_rms = matched_rms.max(*lb_rms);
             }
             if matched_rms > self.config.energy_threshold {
                 let local_threshold = (self.config.energy_threshold * 2.5).max(matched_rms * 1.4);
@@ -296,6 +295,11 @@ impl DualAudioSegmenter {
 
         if ch.speech_start.is_none() {
             if !voiced {
+                // A length-limited cut keeps the lowered voice threshold only while the same
+                // utterance can still be going on, not for the rest of the meeting.
+                if ch.continued && end.saturating_sub(ch.speech_end) >= self.config.silence_samples {
+                    ch.continued = false;
+                }
                 if ch.preroll.len() >= PREROLL_BLOCKS {
                     ch.preroll.pop_front();
                 }
@@ -452,6 +456,37 @@ mod tests {
             }
         }
         assert!(started, "Bypassing NC should trigger based purely on energy threshold");
+    }
+
+    #[test]
+    fn echo_is_suppressed_when_stream_cursors_are_misaligned() {
+        let segmenter = DualAudioSegmenter::new(SegmenterConfig::default(), ChannelRole::Loopback);
+        // Loopback capture started one second before the microphone.
+        for _ in 0..16 {
+            segmenter.push_block(ChannelRole::Loopback, &[0.0; 1024]);
+        }
+        for _ in 0..6 {
+            segmenter.push_block(ChannelRole::Loopback, &[0.20; 1024]);
+            segmenter.push_block(ChannelRole::Mic, &[0.05; 1024]);
+        }
+        assert_eq!(segmenter.echo_suppressed_blocks(), 6);
+    }
+
+    #[test]
+    fn length_limited_cut_does_not_lower_threshold_forever() {
+        let segmenter = DualAudioSegmenter::new(SegmenterConfig::default(), ChannelRole::Mixed);
+        segmenter.set_noise_canceling_enabled(false);
+        let mut cut = false;
+        while !cut {
+            let evt = segmenter.push_block(ChannelRole::Mixed, &[0.2; 1024]);
+            cut = evt.slices.iter().any(|s| s.r#final);
+        }
+        for _ in 0..10 {
+            segmenter.push_block(ChannelRole::Mixed, &[0.0; 1024]);
+        }
+        // 0.003 is below the onset threshold (0.005) but above the in-utterance one (0.0025).
+        let evt = segmenter.push_block(ChannelRole::Mixed, &[0.003; 1024]);
+        assert!(evt.started_at_sample.is_none());
     }
 
     #[test]

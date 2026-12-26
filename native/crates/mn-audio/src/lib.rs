@@ -116,7 +116,32 @@ impl AudioCapturePort for NativeAudioCapture {
         on_frame: AudioFrameCallback,
     ) -> Result<()> {
         self.stop();
+        let result = self.open_streams(primary_device_id, secondary_device_id, on_frame);
+        if result.is_err() {
+            // Don't leave the first stream capturing when the second one failed to open.
+            self.stop();
+        }
+        result
+    }
 
+    fn stop(&mut self) {
+        self.primary_cpal.take();
+        self.secondary_cpal.take();
+        self.mic_check_cpal.take();
+        #[cfg(target_os = "macos")]
+        if let Some(sck) = self.sck_stream.take() {
+            sck.stop();
+        }
+    }
+}
+
+impl NativeAudioCapture {
+    fn open_streams(
+        &mut self,
+        primary_device_id: Option<&str>,
+        secondary_device_id: Option<&str>,
+        on_frame: AudioFrameCallback,
+    ) -> Result<()> {
         let shared_cb: SharedFrameCallback = Arc::new(Mutex::new(on_frame));
         let dual = secondary_device_id
             .is_some_and(|sec| primary_device_id.is_none_or(|pri| pri != sec));
@@ -153,15 +178,5 @@ impl AudioCapturePort for NativeAudioCapture {
         }
 
         Ok(())
-    }
-
-    fn stop(&mut self) {
-        self.primary_cpal.take();
-        self.secondary_cpal.take();
-        self.mic_check_cpal.take();
-        #[cfg(target_os = "macos")]
-        if let Some(sck) = self.sck_stream.take() {
-            sck.stop();
-        }
     }
 }

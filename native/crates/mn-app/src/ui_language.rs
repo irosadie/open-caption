@@ -475,6 +475,7 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
         "Preferensi tampilan tidak dapat disimpan; aplikasi akan mengikuti tampilan sistem saat dibuka kembali.",
     ),
     ("Session cleared.", "Sesi dibersihkan."),
+    ("Finishing transcript…", "Menyelesaikan transkrip…"),
     (
         "Audio device list updated.",
         "Daftar perangkat audio diperbarui.",

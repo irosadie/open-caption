@@ -125,6 +125,13 @@ fn main() -> Result<()> {
     apply_app_icon();
     let _ = slint::invoke_from_event_loop(apply_app_icon);
     controller.bind_ui(&ui, event_rx);
-    ui.run()?;
+    {
+        // Cmd+Q terminates the process without ever returning from `ui.run()`.
+        let controller = std::sync::Arc::clone(&controller);
+        platform::on_app_will_terminate(move || controller.shutdown());
+    }
+    let result = ui.run();
+    controller.shutdown();
+    result?;
     Ok(())
 }

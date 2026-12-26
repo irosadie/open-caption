@@ -118,6 +118,117 @@ fn mean_normalized(vecs: &[&[f32]]) -> Vec<f32> {
     l2_normalize(&raw)
 }
 
+fn dot(a: &[f32], b: &[f32]) -> f64 {
+    // Independent lanes let the compiler vectorize; a plain float sum cannot be reordered.
+    let mut lanes = [0.0f32; 16];
+    let (a_chunks, b_chunks) = (a.chunks_exact(16), b.chunks_exact(16));
+    let tail: f32 = a_chunks
+        .remainder()
+        .iter()
+        .zip(b_chunks.remainder())
+        .map(|(x, y)| x * y)
+        .sum();
+    for (ca, cb) in a_chunks.zip(b_chunks) {
+        for i in 0..16 {
+            lanes[i] += ca[i] * cb[i];
+        }
+    }
+    lanes.iter().sum::<f32>() as f64 + tail as f64
+}
+
+/// Average-linkage agglomerative clustering of L2-normalized embeddings by cosine distance,
+/// merging until no two clusters are within `dist_threshold`.
+///
+/// For normalized vectors the mean pairwise cosine distance between two clusters equals
+/// `1 - (sum_a . sum_b) / (|a| * |b|)`, so one running sum per cluster replaces the full pairwise
+/// matrix. The nearest-neighbour-chain order gives the same clusters as always merging the globally
+/// closest pair, in O(n^2) time and O(n) memory instead of O(n^3) and O(n^2).
+fn average_linkage_clusters(embeddings: &[&[f32]], dist_threshold: f64) -> Vec<Vec<usize>> {
+    struct Cluster {
+        sum: Vec<f32>,
+        members: Vec<usize>,
+    }
+    fn distance(a: &Cluster, b: &Cluster) -> f64 {
+        if a.sum.len() != b.sum.len() {
+            // Embeddings from different speaker models are not comparable.
+            return f64::INFINITY;
+        }
+        let pairs = (a.members.len() * b.members.len()) as f64;
+        (1.0 - dot(&a.sum, &b.sum) / pairs).max(0.0)
+    }
+
+    let mut clusters: Vec<Cluster> = embeddings
+        .iter()
+        .enumerate()
+        .map(|(idx, emb)| Cluster {
+            sum: emb.to_vec(),
+            members: vec![idx],
+        })
+        .collect();
+    let mut active: Vec<usize> = (0..clusters.len()).collect();
+    let mut done: Vec<Vec<usize>> = Vec::new();
+    let mut chain: Vec<usize> = Vec::new();
+
+    while let Some(&first) = active.first() {
+        let current = *chain.last().unwrap_or(&first);
+        if chain.is_empty() {
+            chain.push(current);
+        }
+        let previous = chain.len().checked_sub(2).map(|i| chain[i]);
+
+        // Ties prefer the previous link so reciprocal neighbours are always recognized.
+        let mut nearest = previous.map(|p| (p, distance(&clusters[current], &clusters[p])));
+        for &other in &active {
+            if other == current || Some(other) == previous {
+                continue;
+            }
+            let d = distance(&clusters[current], &clusters[other]);
+            if nearest.is_none_or(|(_, best)| d < best) {
+                nearest = Some((other, d));
+            }
+        }
+
+        match nearest {
+            Some((other, d)) if d <= dist_threshold => {
+                if Some(other) == previous {
+                    chain.truncate(chain.len() - 2);
+                    active.retain(|&idx| idx != other);
+                    let merged = std::mem::replace(
+                        &mut clusters[other],
+                        Cluster {
+                            sum: Vec::new(),
+                            members: Vec::new(),
+                        },
+                    );
+                    let target = &mut clusters[current];
+                    for (acc, v) in target.sum.iter_mut().zip(&merged.sum) {
+                        *acc += v;
+                    }
+                    target.members.extend(merged.members);
+                } else {
+                    if chain.contains(&other) {
+                        // Only reachable through rounding after a merge; restart from a clean chain.
+                        chain.clear();
+                    }
+                    chain.push(other);
+                }
+            }
+            // Nothing is close enough, and merging other clusters can never bring them closer.
+            _ => {
+                chain.pop();
+                active.retain(|&idx| idx != current);
+                done.push(std::mem::take(&mut clusters[current].members));
+            }
+        }
+    }
+
+    for members in &mut done {
+        members.sort_unstable();
+    }
+    done.sort_unstable_by_key(|members| members[0]);
+    done
+}
+
 pub struct OnlineSpeakerTracker {
     config: TrackerConfig,
     inner: Mutex<TrackerInner>,
@@ -473,7 +584,7 @@ impl OnlineSpeakerTracker {
         best_proposal
     }
 
-    /// Average-linkage Agglomerative Hierarchical Clustering (cosine distance) in pure Rust.
+    /// Re-assign every unlocked segment by clustering the whole session's embeddings at once.
     pub fn recluster_session(
         &self,
         records: &[ReclusterRecord],
@@ -486,7 +597,7 @@ impl OnlineSpeakerTracker {
                     return None;
                 }
                 let norm: f64 = emb.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
-                if norm <= 1e-6 {
+                if !norm.is_finite() || norm <= 1e-6 {
                     return None;
                 }
                 Some((
@@ -503,45 +614,9 @@ impl OnlineSpeakerTracker {
             return HashMap::new();
         }
 
-        let n = eligible.len();
-        let mut clusters: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
         let dist_threshold = (1.0 - self.config.recluster_threshold).max(0.05);
-
-        // Precompute pairwise cosine distances
-        let mut pair_dist = vec![vec![0.0f64; n]; n];
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let d = (1.0 - cosine_similarity(&eligible[i].1, &eligible[j].1)).max(0.0);
-                pair_dist[i][j] = d;
-                pair_dist[j][i] = d;
-            }
-        }
-
-        while clusters.len() > 1 {
-            let mut best_pair = (0usize, 1usize);
-            let mut best_d = f64::INFINITY;
-            for i in 0..clusters.len() {
-                for j in (i + 1)..clusters.len() {
-                    let mut sum = 0.0f64;
-                    for &a in &clusters[i] {
-                        for &b in &clusters[j] {
-                            sum += pair_dist[a][b];
-                        }
-                    }
-                    let avg_d = sum / ((clusters[i].len() * clusters[j].len()) as f64);
-                    if avg_d < best_d {
-                        best_d = avg_d;
-                        best_pair = (i, j);
-                    }
-                }
-            }
-            if best_d > dist_threshold {
-                break;
-            }
-            let (i, j) = best_pair;
-            let removed = clusters.remove(j);
-            clusters[i].extend(removed);
-        }
+        let embeddings: Vec<&[f32]> = eligible.iter().map(|row| row.1.as_slice()).collect();
+        let clusters = average_linkage_clusters(&embeddings, dist_threshold);
 
         let mut inner = self.inner.lock();
         let mut updates = HashMap::new();
@@ -651,7 +726,13 @@ impl OnlineSpeakerTracker {
             return self.get_profile(target_id);
         }
         let mut inner = self.inner.lock();
+        if !inner.profiles.contains_key(target_id) {
+            return None;
+        }
         let src = inner.profiles.remove(source_id)?;
+        if inner.last_remote_id.as_deref() == Some(source_id) {
+            inner.last_remote_id = Some(target_id.to_string());
+        }
         inner.order.retain(|id| id != source_id);
         let tgt = inner.profiles.get_mut(target_id)?;
         if let (Some(sc), Some(tc)) = (&src.centroid, &tgt.centroid) {
@@ -691,5 +772,98 @@ impl OnlineSpeakerTracker {
                 source: p.source,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Textbook implementation: repeatedly merge the globally closest pair.
+    fn reference_clusters(embeddings: &[&[f32]], threshold: f64) -> Vec<Vec<usize>> {
+        let mut clusters: Vec<Vec<usize>> = (0..embeddings.len()).map(|i| vec![i]).collect();
+        while clusters.len() > 1 {
+            let mut best = (0, 1, f64::INFINITY);
+            for i in 0..clusters.len() {
+                for j in (i + 1)..clusters.len() {
+                    let mut sum = 0.0;
+                    for &a in &clusters[i] {
+                        for &b in &clusters[j] {
+                            sum += 1.0 - cosine_similarity(embeddings[a], embeddings[b]);
+                        }
+                    }
+                    let avg = sum / (clusters[i].len() * clusters[j].len()) as f64;
+                    if avg < best.2 {
+                        best = (i, j, avg);
+                    }
+                }
+            }
+            if best.2 > threshold {
+                break;
+            }
+            let removed = clusters.remove(best.1);
+            clusters[best.0].extend(removed);
+        }
+        for members in &mut clusters {
+            members.sort_unstable();
+        }
+        clusters
+    }
+
+    fn synthetic_embeddings(count: usize, dim: usize, speakers: usize, noise: f32) -> Vec<Vec<f32>> {
+        let mut seed = 0x2545_f491u32;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 - 0.5
+        };
+        let centers: Vec<Vec<f32>> = (0..speakers)
+            .map(|_| (0..dim).map(|_| random()).collect())
+            .collect();
+        (0..count)
+            .map(|i| {
+                let raw: Vec<f32> = centers[i % speakers]
+                    .iter()
+                    .map(|c| c + noise * random())
+                    .collect();
+                l2_normalize(&raw)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn clustering_matches_reference_average_linkage() {
+        for (count, speakers, noise) in [(2, 1, 0.1), (40, 3, 0.8), (70, 5, 1.4), (60, 4, 2.5)] {
+            let data = synthetic_embeddings(count, 24, speakers, noise);
+            let refs: Vec<&[f32]> = data.iter().map(Vec::as_slice).collect();
+            for threshold in [0.1, 0.4, 0.8] {
+                assert_eq!(
+                    average_linkage_clusters(&refs, threshold),
+                    reference_clusters(&refs, threshold),
+                    "count={count} speakers={speakers} noise={noise} threshold={threshold}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clustering_handles_duplicates_and_mixed_embedding_sizes() {
+        let same = l2_normalize(&[1.0, 2.0, 3.0]);
+        let other_model = l2_normalize(&[1.0, 2.0, 3.0, 4.0]);
+        let refs: Vec<&[f32]> = vec![&same, &other_model, &same, &same, &other_model];
+        assert_eq!(
+            average_linkage_clusters(&refs, 0.4),
+            vec![vec![0, 2, 3], vec![1, 4]]
+        );
+        assert!(average_linkage_clusters(&[], 0.4).is_empty());
+    }
+
+    #[test]
+    fn merge_into_unknown_speaker_keeps_the_source() {
+        let tracker = OnlineSpeakerTracker::new(TrackerConfig::default());
+        let id = tracker.assign_embedding(&[1.0, 0.0], 2.0).speaker_id;
+        assert!(tracker.merge(&id, "speaker_404").is_none());
+        assert!(tracker.get_profile(&id).is_some());
     }
 }

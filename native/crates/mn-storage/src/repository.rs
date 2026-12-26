@@ -346,7 +346,14 @@ impl HistoryRepositoryPort for SqliteHistoryRepository {
         let mut stmt = conn.prepare_cached(
             "UPDATE transcript_segments
             SET speaker_id = ?1,
-                speaker_label = ?2
+                speaker_label = ?2,
+                speaker_color = COALESCE(
+                    (SELECT target.speaker_color FROM transcript_segments target
+                     WHERE target.session_id = ?3 AND target.speaker_id = ?1
+                       AND target.speaker_color IS NOT NULL
+                     LIMIT 1),
+                    speaker_color
+                )
             WHERE session_id = ?3 AND speaker_id = ?4",
         )?;
         stmt.execute(params![to_speaker_id, target_label, session_id, from_speaker_id])
@@ -461,12 +468,8 @@ impl HistoryRepositoryPort for SqliteHistoryRepository {
             return Ok(Vec::new());
         }
 
-        // Clean and quote query for FTS5 (e.g. "budget" or "budget*")
-        let fts_query = if trimmed.contains('"') {
-            trimmed.replace('"', "\"\"")
-        } else {
-            format!("\"{}\"", trimmed)
-        };
+        // Match the query as one FTS5 string literal; embedded quotes are escaped by doubling.
+        let fts_query = format!("\"{}\"", trimmed.replace('"', "\"\""));
 
         let conn = self.read_conn.lock();
         let mut stmt = conn.prepare_cached(
