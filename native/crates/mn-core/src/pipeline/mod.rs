@@ -66,7 +66,57 @@ fn new_words(words: &[SpokenWord], previous: &[SpokenWord]) -> Vec<SpokenWord> {
     let Some(last) = previous.last() else {
         return words.to_vec();
     };
+    if words.is_empty() {
+        return Vec::new();
+    }
     let cutoff = last.end;
+
+    // First align by word sequence near the boundary: Whisper's token timestamps often drift
+    // forward across partial re-decodes, which caused timestamp-only filtering to re-append
+    // already committed words (e.g. "The The", "wrapping up up", "on the on the", "news. news!").
+    let max_span = previous.len().min(words.len()).min(12);
+    let mut best: Option<(usize, usize)> = None; // (matched_len, end_idx_in_words)
+    for (s, w) in words.iter().enumerate() {
+        if w.start > cutoff + 0.75 {
+            break;
+        }
+        let max_k = max_span.min(words.len() - s);
+        for k in (1..=max_k).rev() {
+            // For a single-word match not starting at word 0, require it to sit tightly at the
+            // cutoff so a repeated common word later in the sentence is never skipped past.
+            if k == 1 && s > 0 && (w.start > cutoff + 0.25 || w.end > cutoff + 0.65) {
+                continue;
+            }
+            let prev_slice = &previous[previous.len() - k..];
+            let next_slice = &words[s..s + k];
+            let matches = prev_slice
+                .iter()
+                .zip(next_slice.iter())
+                .all(|(p, c)| word_key(p) == word_key(c));
+            if !matches {
+                continue;
+            }
+            let end_idx = s + k;
+            // Prefer the longest match, and on ties keep the earliest one to avoid skipping words.
+            if best.is_none_or(|(best_k, best_end)| k > best_k || (k == best_k && end_idx < best_end)) {
+                best = Some((k, end_idx));
+            }
+            break;
+        }
+    }
+    if let Some((_k, end_idx)) = best {
+        // Only reject when a single matched word is clearly far away from the previous end
+        // (e.g. a brand-new continuation slice that happens to start with the previous last word).
+        let keep_match = !(_k == 1
+            && words
+                .get(end_idx.saturating_sub(1))
+                .is_some_and(|w| w.start > cutoff + 0.75));
+        if keep_match {
+            return words[end_idx..].to_vec();
+        }
+    }
+
+    // Fallback when re-decoded wording changed at the boundary: filter by timestamps.
     let tail_start = previous.len().saturating_sub(4);
     let tail = &previous[tail_start..];
     words
@@ -2664,5 +2714,89 @@ mod tests {
         let started = Instant::now();
         assert_eq!(pipeline.stop_session().len(), 30);
         assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    }
+
+    fn timed(text: &str, start: f64, end: f64) -> SpokenWord {
+        SpokenWord {
+            text: text.to_string(),
+            start,
+            end,
+        }
+    }
+
+    fn texts(words: &[SpokenWord]) -> Vec<&str> {
+        words.iter().map(|w| w.text.as_str()).collect()
+    }
+
+    #[test]
+    fn new_words_deduplicates_shifted_timestamps_and_punctuation() {
+        // Single leading word drifting >= 0.25 s forward ("The The backend")
+        let prev = vec![timed("The", 0.0, 0.30)];
+        let next = vec![timed("The", 0.20, 0.56), timed("backend", 0.56, 0.90)];
+        assert_eq!(texts(&super::new_words(&next, &prev)), vec!["backend"]);
+
+        // Multi-word boundary drifting forward ("on the on the pricing")
+        let prev = vec![
+            timed("confirmation", 0.5, 1.0),
+            timed("on", 1.0, 1.15),
+            timed("the", 1.15, 1.30),
+        ];
+        let next = vec![
+            timed("confirmation", 0.6, 1.1),
+            timed("on", 1.35, 1.55),
+            timed("the", 1.55, 1.80),
+            timed("pricing", 1.80, 2.20),
+        ];
+        assert_eq!(texts(&super::new_words(&next, &prev)), vec!["pricing"]);
+
+        // Punctuation change across decode ("news. news! What")
+        let prev = vec![timed("awesome", 0.0, 0.3), timed("news.", 0.3, 0.6)];
+        let next = vec![
+            timed("awesome", 0.0, 0.35),
+            timed("news!", 0.5, 0.9),
+            timed("What", 0.9, 1.2),
+        ];
+        assert_eq!(texts(&super::new_words(&next, &prev)), vec!["What"]);
+    }
+
+    #[test]
+    fn new_words_handles_revised_prefix_and_preserves_real_repeats() {
+        // Revised earlier word ("Hey Maya" -> "Hi Maya thanks")
+        let prev = vec![timed("Hey", 0.0, 0.2), timed("Maya", 0.2, 0.5)];
+        let next = vec![
+            timed("Hi", 0.0, 0.2),
+            timed("Maya", 0.35, 0.75),
+            timed("thanks", 0.75, 1.0),
+        ];
+        assert_eq!(texts(&super::new_words(&next, &prev)), vec!["thanks"]);
+
+        // Genuine repeated word inside the new decode ("she had had dinner")
+        let prev = vec![timed("she", 0.0, 0.2), timed("had", 0.2, 0.4)];
+        let next = vec![
+            timed("she", 0.0, 0.2),
+            timed("had", 0.2, 0.4),
+            timed("had", 0.4, 0.65),
+            timed("dinner", 0.65, 1.0),
+        ];
+        assert_eq!(texts(&super::new_words(&next, &prev)), vec!["had", "dinner"]);
+
+        // Non-overlapping continuation slice falls back cleanly
+        let prev = vec![timed("Hello", 0.0, 0.4), timed("world", 0.4, 0.8)];
+        let next = vec![timed("world", 4.5, 4.9), timed("news", 4.9, 5.3)];
+        assert_eq!(texts(&super::new_words(&next, &prev)), vec!["world", "news"]);
+
+        // Repeated common word after boundary must keep the earliest match (never skip middle words)
+        let prev = vec![timed("the", 0.0, 0.3)];
+        let next = vec![
+            timed("the", 0.0, 0.32),
+            timed("dashboard", 0.32, 0.60),
+            timed("alerts", 0.60, 0.85),
+            timed("the", 0.85, 1.00),
+            timed("link", 1.00, 1.30),
+        ];
+        assert_eq!(
+            texts(&super::new_words(&next, &prev)),
+            vec!["dashboard", "alerts", "the", "link"]
+        );
     }
 }
