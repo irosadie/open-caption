@@ -95,7 +95,8 @@ jobs:
           case "${{ matrix.ort_url }}" in
             # The archives wrap everything in one folder, with or without a leading "./".
             *.tgz) tar -xzf "$archive" -C unpacked && cp -R unpacked/onnxruntime-*/. ort/ ;;
-            *.zip) unzip -q "$archive" -d unpacked && cp -R unpacked/onnxruntime-*/. ort/ ;;
+            # Git Bash on the Windows runner has no unzip; the system tar reads zip files.
+            *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C unpacked && cp -R unpacked/onnxruntime-*/. ort/ ;;
             *.whl)
               unzip -q "$archive" 'onnxruntime/*' -d unpacked
               cp unpacked/onnxruntime/capi/libonnxruntime.*.dylib ort/lib/libonnxruntime.dylib
@@ -126,8 +127,8 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Add :LSMinimumSystemVersion string ${{ matrix.macos_min }}' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion ${{ matrix.macos_min }}' "$app/Contents/Info.plist"
           codesign --force --deep --sign - "$app"
           "$app/Contents/MacOS/meeting-note-native" --check
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent "$app" "dist/OpenCaption-${GITHUB_REF_NAME//\//-}-${{ matrix.asset }}.zip"
+          mkdir -p ../dist
+          ditto -c -k --sequesterRsrc --keepParent "$app" "../dist/OpenCaption-${GITHUB_REF_NAME//\//-}-${{ matrix.asset }}.zip"
 
       - name: Package Windows portable app
         if: matrix.package == 'windows'
@@ -189,10 +190,13 @@ jobs:
 
       - name: Create checksums
         run: |
-          find release-assets -mindepth 2 -type f -print0 | sort -z | xargs -0 sha256sum > release-assets/SHA256SUMS
+          # List bare file names, so `sha256sum -c` works next to the downloaded assets.
+          cd release-assets
+          find . -mindepth 2 -type f -print0 | sort -z | xargs -0 sha256sum | sed 's|  \./[^/]*/|  |' > SHA256SUMS
 
       - name: Publish release and assets
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" release-assets/*/* release-assets/SHA256SUMS --title "Open Caption $GITHUB_REF_NAME" --generate-notes
