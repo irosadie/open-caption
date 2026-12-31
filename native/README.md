@@ -25,11 +25,13 @@ cargo run --manifest-path native/Cargo.toml --release -p mn-app
 cargo run --manifest-path native/Cargo.toml -p mn-app -- --check
 ```
 
-For optional offline translation with CTranslate2, enable the `ct2-translate` feature. It requires the native CTranslate2 build dependencies:
+Offline translation with CTranslate2 (the `ct2-translate` feature) is enabled by default and requires its native build dependencies. Build without it, as is required on Windows:
 
 ```bash
-cargo build --manifest-path native/Cargo.toml --release -p mn-app --features mn-inference/ct2-translate
+cargo build --manifest-path native/Cargo.toml --release -p mn-app --no-default-features
 ```
+
+The app loads ONNX Runtime at run time: set `ORT_DYLIB_PATH` to the library file (version 1.31, or 1.23.2 on Intel Macs) when running from source.
 
 Model weights are managed separately from the source tree and downloaded through the app's model manager.
 
@@ -38,7 +40,7 @@ Model weights are managed separately from the source tree and downloaded through
 Push a tag matching v* to build and publish release assets for macOS Apple silicon, macOS Intel, Windows x64, and Linux x64. GitHub Actions creates:
 
 - macOS ZIP files containing an .app bundle.
-- A Windows ZIP with the executable and ONNX Runtime DLLs.
-- A Linux tar.gz with the executable and ONNX Runtime shared libraries.
+- A Windows ZIP with the executable and ONNX Runtime DLL.
+- A Linux tar.gz with the executable and ONNX Runtime shared library.
 
-The macOS release targets version 13.4 or newer. The Linux release targets x86_64 GNU/Linux and requires the host desktop's audio and windowing libraries. macOS release bundles are unsigned and may need the user's first-open approval.
+The macOS release targets version 14 or newer on Apple silicon and 13.4 or newer on Intel. The Linux release targets x86_64 GNU/Linux and requires the host desktop's audio and windowing libraries. macOS release bundles are unsigned and may need the user's first-open approval.

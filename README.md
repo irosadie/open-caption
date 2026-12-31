@@ -41,13 +41,13 @@ Because speech recognition (and optional offline translation) runs **locally on 
 | **Whisper Large v3 Q5_0** | ~1.08 GB | Maximum multilingual accuracy on capable hardware |
 | **Whisper Medium / Large v3 Turbo F16** | ~1.53–1.62 GB | High-spec machines with ample RAM / GPU acceleration |
 
-**Translation modes:** By default, Open Caption supports online translation (zero extra download, broad language coverage) together with local glossary/word-by-word lookup. For fully offline local translation, you can build with the optional `ct2-translate` (CTranslate2) feature and download a local translation model in the app.
+**Translation modes:** Online translation works out of the box (zero extra download, broad language coverage), together with local glossary/word-by-word lookup. The macOS and Linux releases also support fully offline translation (CTranslate2) once you download a translation model in the app. The Windows release uses online translation only.
 
 > **Tip:** If captions feel delayed on your machine, switch to a smaller quantized model (such as `Whisper Small` or `Whisper Base`) in the in-app Model Manager, or enable GPU acceleration where supported.
 
 ## Platforms
 
-The native app targets **macOS 13.4 or newer, Windows, and Linux**. System-audio capture and OS permission requirements vary by platform (for example, Screen & System Audio Recording permission on macOS). AI models are downloaded separately through the in-app Model Manager and are not bundled in this repository.
+The native app targets **macOS 14 or newer on Apple silicon, macOS 13.4 or newer on Intel, Windows x64, and Linux x64**. System-audio capture and OS permission requirements vary by platform (for example, Screen & System Audio Recording permission on macOS). AI models are downloaded separately through the in-app Model Manager and are not bundled in this repository.
 
 ## Download
 
@@ -55,8 +55,8 @@ Prebuilt desktop releases are available on the [GitHub Releases page](https://gi
 
 - **macOS Apple silicon:** ZIP containing the Open Caption app.
 - **macOS Intel:** ZIP containing the Open Caption app.
-- **Windows x64:** portable ZIP.
-- **Linux x64:** tar.gz with the app binary and ONNX Runtime libraries.
+- **Windows x64:** portable ZIP. Needs the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe), which most PCs already have.
+- **Linux x64:** tar.gz with the app binary and ONNX Runtime library. Built and checked on Ubuntu 24.04.
 
 AI models are downloaded in the app after installation. Linux system-audio capture depends on a loopback or monitor input exposed by the audio system. macOS builds are not Developer ID signed or notarized; macOS may ask you to approve the app the first time it opens.
 
@@ -75,10 +75,8 @@ To check app startup and available audio devices:
 cargo run --manifest-path native/Cargo.toml -p mn-app -- --check
 ```
 
-To enable the optional local offline CTranslate2 translation backend (requires native CTranslate2 build dependencies):
+Offline translation (CTranslate2) is enabled by default and needs its native build dependencies. Add `--no-default-features` to build without it, which is required on Windows.
 
-```bash
-cargo run --manifest-path native/Cargo.toml --release -p mn-app --features mn-inference/ct2-translate
-```
+The app loads ONNX Runtime at run time. For source builds, download it from the [ONNX Runtime releases](https://github.com/microsoft/onnxruntime/releases) (version 1.31, or 1.23.2 on Intel Macs) and set `ORT_DYLIB_PATH` to the library file.
 
 See [`native/README.md`](native/README.md) for workspace structure and developer commands.

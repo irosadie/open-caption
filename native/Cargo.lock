@@ -4054,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "mn-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4082,7 +4082,7 @@ dependencies = [
 
 [[package]]
 name = "mn-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4097,7 +4097,7 @@ dependencies = [
 
 [[package]]
 name = "mn-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4111,7 +4111,7 @@ dependencies = [
 
 [[package]]
 name = "mn-inference"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ct2rs",
@@ -4129,7 +4129,7 @@ dependencies = [
 
 [[package]]
 name = "mn-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
