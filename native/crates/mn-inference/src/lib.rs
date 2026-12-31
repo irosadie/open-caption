@@ -11,6 +11,7 @@ use mn_core::ports::SpeechEnginePort;
 pub use registry::{
     ActiveModelSelection, ModelCatalogEntry, ModelKind, ModelRegistry, PARAKEET_MODEL_ID,
 };
+pub use ort_runtime::check_onnx_runtime;
 pub use speaker_onnx::OnnxSpeakerEmbedder;
 pub use stt::{ParakeetOnnxEngine, WhisperEngine};
 pub use translate::OnlineTranslator;

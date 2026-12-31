@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use anyhow::Result;
@@ -5,42 +6,46 @@ use ort::environment::Environment;
 
 static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(target_os = "macos")]
+const RUNTIME_LIBRARY: &str = "libonnxruntime.dylib";
+#[cfg(target_os = "windows")]
+const RUNTIME_LIBRARY: &str = "onnxruntime.dll";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const RUNTIME_LIBRARY: &str = "libonnxruntime.so";
+
+/// `ORT_DYLIB_PATH` wins; otherwise only the copy shipped with the app is used. Searching the
+/// system path would pick up the outdated `onnxruntime.dll` that Windows keeps in System32.
+fn find_runtime_library() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from)
+        && path.is_file()
+    {
+        return Some(path);
+    }
+
+    let executable = std::env::current_exe().ok()?;
+    let directory = executable.parent()?;
+    // `Contents/Frameworks` in a macOS app bundle, else next to the executable.
+    [
+        directory.parent()?.join("Frameworks").join(RUNTIME_LIBRARY),
+        directory.join(RUNTIME_LIBRARY),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
 fn initialize_ort() -> std::result::Result<Environment, String> {
-    // Keep ORT in its own dylib: CTranslate2 statically links SentencePiece/protobuf,
-    // and combining both protobuf builds in the app binary crashes during ONNX loading.
-    let runtime_path = std::env::var_os("ORT_DYLIB_PATH")
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_file())
-        .or_else(|| {
-            let executable = std::env::current_exe().ok()?;
-            let executable_dir = executable.parent()?;
-            let framework_path = executable_dir
-                .parent()?
-                .join("Frameworks")
-                .join("libonnxruntime.dylib");
-            if framework_path.is_file() {
-                return Some(framework_path);
-            }
-
-            let adjacent_path = executable_dir.join("libonnxruntime.dylib");
-            adjacent_path.is_file().then_some(adjacent_path)
-        })
-        .ok_or_else(|| {
-            "libonnxruntime.dylib is missing from the app bundle (Contents/Frameworks)".to_string()
-        })?;
-
-    ort::init_from(runtime_path)
+    let library = find_runtime_library().ok_or_else(|| {
+        format!("{RUNTIME_LIBRARY} is missing next to the app (or set ORT_DYLIB_PATH)")
+    })?;
+    ort::init_from(library)
         .map_err(|e| format!("Failed to load ONNX Runtime library: {e}"))?
         .build()
         .map_err(|e| format!("Failed to initialize ONNX Runtime: {e}"))
 }
 
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-fn initialize_ort() -> std::result::Result<Environment, String> {
-    ort::init()
-        .build()
-        .map_err(|e| format!("Failed to initialize ONNX Runtime: {e}"))
+/// Load the runtime now, to verify that a packaged app can find it.
+pub fn check_onnx_runtime() -> Result<()> {
+    shared_ort_env().map(|_| ())
 }
 
 pub(crate) fn shared_ort_env() -> Result<&'static Environment> {

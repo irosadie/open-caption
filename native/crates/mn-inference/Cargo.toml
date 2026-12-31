@@ -26,8 +26,11 @@ whisper-rs = { workspace = true, features = ["metal"] }
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 whisper-rs.workspace = true
 
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-ort = { workspace = true, features = ["load-dynamic"] }
+# ONNX Runtime is always loaded from a library shipped next to the app. Linking it statically
+# clashes with the protobuf inside SentencePiece (used by CTranslate2).
+# Intel Macs stay on API 23: ONNX Runtime 1.23 is the last release built for them.
+[target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
+ort = { workspace = true, features = ["load-dynamic", "api-23"] }
 
-[target.'cfg(not(all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
-ort = { workspace = true, features = ["copy-dylibs", "download-binaries", "tls-native"] }
+[target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
+ort = { workspace = true, features = ["load-dynamic", "api-31"] }

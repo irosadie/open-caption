@@ -24,21 +24,29 @@ jobs:
           - name: macOS Apple silicon
             os: macos-15
             asset: macos-arm64
+            ort_url: https://files.pythonhosted.org/packages/a7/e7/61b2768393646bd12e31eeb71958193f4e02c98c4980cf9289d19bbb4a8f/onnxruntime-1.31.0-cp311-cp311-macosx_14_0_arm64.whl
+            ort_sha256: cbf1a7f6470ddfe9dbc781966af8ce4a10e1858d75a93f93cc6b9367c9587870
             package: macos
             macos_min: "14.0"
           - name: macOS Intel
             os: macos-15-intel
             asset: macos-x86_64
+            ort_url: https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz
+            ort_sha256: d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6
             package: macos
             macos_min: "13.4"
           - name: Windows x64
             os: windows-2025
             asset: windows-x86_64
+            ort_url: https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/onnxruntime-win-x64-1.31.0.zip
+            ort_sha256: 3958d8a44984160692c1b4ffd0de3cb48f8c39f9d34bb31e433db06e30b82195
             package: windows
             macos_min: ""
           - name: Linux x64
             os: ubuntu-22.04
             asset: linux-x86_64
+            ort_url: https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/onnxruntime-linux-x64-1.31.0.tgz
+            ort_sha256: cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57
             package: linux
             macos_min: ""
     runs-on: ${{ matrix.os }}
@@ -60,6 +68,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes build-essential clang cmake libasound2-dev libclang-dev libfontconfig1-dev libfreetype6-dev libudev-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
 
+      # screencapturekit's Metal bindings need the macOS 26 SDK.
+      - name: Select Xcode
+        if: matrix.package == 'macos'
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+
       - name: Install macOS app bundler
         if: matrix.package == 'macos'
         run: cargo install cargo-bundle --version 0.12.0 --locked
@@ -68,6 +81,22 @@ jobs:
         run: cargo build --manifest-path native/Cargo.toml --locked --release -p mn-app
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_min }}
+          # CTranslate2 and SentencePiece must use the same C runtime.
+          RUSTFLAGS: ${{ matrix.package == 'windows' && '-C target-feature=+crt-static' || '' }}
+
+      - name: Download ONNX Runtime
+        shell: bash
+        run: |
+          archive="ort-download"
+          curl -fL --retry 2 -o "$archive" "${{ matrix.ort_url }}"
+          actual=$( (command -v sha256sum >/dev/null && sha256sum "$archive" || shasum -a 256 "$archive") | cut -d' ' -f1)
+          test "$actual" = "${{ matrix.ort_sha256 }}"
+          mkdir ort
+          case "${{ matrix.ort_url }}" in
+            *.tgz) tar -xzf "$archive" -C ort --strip-components=1 ;;
+            *.zip) unzip -q "$archive" -d ort && mv ort/onnxruntime-win-*/* ort/ ;;
+            *.whl) unzip -q "$archive" 'onnxruntime/*' -d wheel && mkdir ort/lib && cp wheel/onnxruntime/capi/libonnxruntime.*.dylib ort/lib/libonnxruntime.dylib && cp wheel/onnxruntime/LICENSE wheel/onnxruntime/ThirdPartyNotices.txt ort/ ;;
+          esac
 
       - name: Package macOS app
         if: matrix.package == 'macos'
@@ -86,17 +115,13 @@ jobs:
           while IFS= read -r -d '' library; do
             cp -L "$library" "$app/Contents/MacOS/"
           done < <(find target/release -maxdepth 1 \( -name '*.dylib' -o -name '*.dylib.*' \) \( -type f -o -type l \) -print0)
-          if [[ "${{ matrix.asset }}" == "macos-arm64" ]]; then
-            wheel="target/release/onnxruntime-1.31.0-cp311-macosx_14_0_arm64.whl"
-            curl -fL --retry 2 -o "$wheel" "https://files.pythonhosted.org/packages/a7/e7/61b2768393646bd12e31eeb71958193f4e02c98c4980cf9289d19bbb4a8f/onnxruntime-1.31.0-cp311-cp311-macosx_14_0_arm64.whl"
-            echo "cbf1a7f6470ddfe9dbc781966af8ce4a10e1858d75a93f93cc6b9367c9587870  $wheel" | shasum -a 256 -c -
-            mkdir -p "$app/Contents/Frameworks" "$app/Contents/Resources"
-            /usr/libexec/PlistBuddy -c 'Add :LSMinimumSystemVersion string 14.0' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion 14.0' "$app/Contents/Info.plist"
-            unzip -p "$wheel" onnxruntime/capi/libonnxruntime.1.31.0.dylib > "$app/Contents/Frameworks/libonnxruntime.dylib"
-            unzip -p "$wheel" onnxruntime/LICENSE > "$app/Contents/Resources/ONNXRuntime-LICENSE.txt"
-            unzip -p "$wheel" onnxruntime/ThirdPartyNotices.txt > "$app/Contents/Resources/ONNXRuntime-ThirdPartyNotices.txt"
-          fi
+          mkdir -p "$app/Contents/Frameworks"
+          cp -L ../ort/lib/libonnxruntime.dylib "$app/Contents/Frameworks/libonnxruntime.dylib"
+          cp ../ort/LICENSE "$app/Contents/Resources/ONNXRuntime-LICENSE.txt"
+          cp ../ort/ThirdPartyNotices.txt "$app/Contents/Resources/ONNXRuntime-ThirdPartyNotices.txt"
+          /usr/libexec/PlistBuddy -c 'Add :LSMinimumSystemVersion string ${{ matrix.macos_min }}' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion ${{ matrix.macos_min }}' "$app/Contents/Info.plist"
           codesign --force --deep --sign - "$app"
+          "$app/Contents/MacOS/meeting-note-native" --check
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent "$app" "dist/OpenCaption-${GITHUB_REF_NAME}-${{ matrix.asset }}.zip"
 
@@ -111,6 +136,11 @@ jobs:
           Get-ChildItem "native/target/release" -Filter "*.dll" -File | ForEach-Object {
             Copy-Item $_.FullName $staging
           }
+          Copy-Item "ort/lib/onnxruntime.dll" $staging
+          Copy-Item "ort/LICENSE" "$staging/ONNXRuntime-LICENSE.txt"
+          Copy-Item "ort/ThirdPartyNotices.txt" "$staging/ONNXRuntime-ThirdPartyNotices.txt"
+          & "./$staging/meeting-note-native.exe" --check
+          if ($LASTEXITCODE -ne 0) { throw "The packaged app failed its self-check" }
           Compress-Archive -Path "$staging/*" -DestinationPath "dist/OpenCaption-$version-${{ matrix.asset }}.zip"
 
       - name: Package Linux archive
@@ -124,6 +154,10 @@ jobs:
           while IFS= read -r -d '' library; do
             cp -L "$library" "$staging/"
           done < <(find native/target/release -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) \( -type f -o -type l \) -print0)
+          cp -L ort/lib/libonnxruntime.so "$staging/libonnxruntime.so"
+          cp ort/LICENSE "$staging/ONNXRuntime-LICENSE.txt"
+          cp ort/ThirdPartyNotices.txt "$staging/ONNXRuntime-ThirdPartyNotices.txt"
+          "$staging/meeting-note-native" --check
           tar -czf "dist/OpenCaption-${version}-${{ matrix.asset }}.tar.gz" -C dist "OpenCaption-${version}-${{ matrix.asset }}"
 
       - name: Upload platform artifact

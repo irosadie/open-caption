@@ -26,6 +26,7 @@ fn main() -> Result<()> {
         let devices = list_all_devices()?;
         let registry = ModelRegistry::new()?;
         let catalog = registry.list_catalog();
+        mn_inference::check_onnx_runtime()?;
         println!(
             "meeting-note-native check ok: notes_dir={} devices={} catalog_models={}",
             notes_dir.display(),
