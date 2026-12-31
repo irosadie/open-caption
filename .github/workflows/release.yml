@@ -23,7 +23,7 @@ jobs:
             os: macos-15
             asset: macos-arm64
             package: macos
-            macos_min: "13.4"
+            macos_min: "14.0"
           - name: macOS Intel
             os: macos-15-intel
             asset: macos-x86_64
@@ -72,13 +72,28 @@ jobs:
         shell: bash
         run: |
           cd native
-          cargo bundle --release -p mn-app --bin meeting-note-native --binary-path target/release/meeting-note-native
+          cargo bundle --release -p mn-app --format osx --binary-path target/release/meeting-note-native
           app="target/release/bundle/osx/Open Caption.app"
           test -d "$app"
           mkdir -p "$app/Contents/MacOS"
+          mkdir -p "$app/Contents/Resources"
+          cp crates/mn-app/assets/app-icon.icns "$app/Contents/Resources/app-icon.icns"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string app-icon.icns' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :CFBundleIconFile app-icon.icns' "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string "Open Caption needs microphone access to transcribe and translate your voice in real time."' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :NSMicrophoneUsageDescription "Open Caption needs microphone access to transcribe and translate your voice in real time."' "$app/Contents/Info.plist"
           while IFS= read -r -d '' library; do
             cp -L "$library" "$app/Contents/MacOS/"
           done < <(find target/release -maxdepth 1 \( -name '*.dylib' -o -name '*.dylib.*' \) \( -type f -o -type l \) -print0)
+          if [[ "${{ matrix.asset }}" == "macos-arm64" ]]; then
+            wheel="target/release/onnxruntime-1.31.0-cp311-macosx_14_0_arm64.whl"
+            curl -fL --retry 2 -o "$wheel" "https://files.pythonhosted.org/packages/a7/e7/61b2768393646bd12e31eeb71958193f4e02c98c4980cf9289d19bbb4a8f/onnxruntime-1.31.0-cp311-cp311-macosx_14_0_arm64.whl"
+            echo "cbf1a7f6470ddfe9dbc781966af8ce4a10e1858d75a93f93cc6b9367c9587870  $wheel" | shasum -a 256 -c -
+            mkdir -p "$app/Contents/Frameworks" "$app/Contents/Resources"
+            /usr/libexec/PlistBuddy -c 'Add :LSMinimumSystemVersion string 14.0' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion 14.0' "$app/Contents/Info.plist"
+            unzip -p "$wheel" onnxruntime/capi/libonnxruntime.1.31.0.dylib > "$app/Contents/Frameworks/libonnxruntime.dylib"
+            unzip -p "$wheel" onnxruntime/LICENSE > "$app/Contents/Resources/ONNXRuntime-LICENSE.txt"
+            unzip -p "$wheel" onnxruntime/ThirdPartyNotices.txt > "$app/Contents/Resources/ONNXRuntime-ThirdPartyNotices.txt"
+          fi
+          codesign --force --deep --sign - "$app"
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent "$app" "dist/OpenCaption-${GITHUB_REF_NAME}-${{ matrix.asset }}.zip"
 
