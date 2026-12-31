@@ -82,6 +82,7 @@ jobs:
           cp crates/mn-app/assets/app-icon.icns "$app/Contents/Resources/app-icon.icns"
           /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string app-icon.icns' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :CFBundleIconFile app-icon.icns' "$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string "Open Caption needs microphone access to transcribe and translate your voice in real time."' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :NSMicrophoneUsageDescription "Open Caption needs microphone access to transcribe and translate your voice in real time."' "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Add :NSAudioCaptureUsageDescription string "Open Caption needs system audio capture access to transcribe and translate meeting audio in real time."' "$app/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Set :NSAudioCaptureUsageDescription "Open Caption needs system audio capture access to transcribe and translate meeting audio in real time."' "$app/Contents/Info.plist"
           while IFS= read -r -d '' library; do
             cp -L "$library" "$app/Contents/MacOS/"
           done < <(find target/release -maxdepth 1 \( -name '*.dylib' -o -name '*.dylib.*' \) \( -type f -o -type l \) -print0)
