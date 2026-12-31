@@ -2,6 +2,8 @@
 
 **Local, real-time live captions and bilingual translation for desktop — powered by on-device AI.**
 
+https://github.com/user-attachments/assets/e55c517c-34de-4d5b-afcf-0c5659af2df2
+
 Open Caption is a cross-platform native desktop app that runs local speech recognition directly on your computer with built-in noise canceling. Because it captures **system audio** and microphone input at the OS level, it works with **Google Meet, Zoom, Microsoft Teams**, and other meeting tools — as well as **YouTube, podcasts, online courses, movies, and livestreams**.
 
 It supports both **natural full-sentence (free) translation** and **word-by-word interlinear translation** underneath each caption, making it ideal both for following live conversations and for learning a new language.
