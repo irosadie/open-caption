@@ -13,7 +13,7 @@ use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use mn_audio::{
     MicrophonePermissionState, NativeAudioCapture, has_system_audio_permission,
-    microphone_permission_state, request_microphone_permission,
+    microphone_permission_state, request_microphone_permission, request_system_audio_permission,
 };
 use mn_core::audio::{NeuralDenoiser, compute_rms};
 use mn_core::domain::{
@@ -710,6 +710,18 @@ impl AppController {
 
         let ui_weak = ui.as_weak();
         self.spawn_event_pump(ui_weak.clone(), event_rx);
+
+        // Prompt macOS permissions proactively shortly after launch so users don't have to dig
+        // into Settings -> Microphone Check before the OS permission dialog appears.
+        #[cfg(target_os = "macos")]
+        {
+            let ctrl = Arc::clone(self);
+            let ui_w = ui_weak.clone();
+            slint::Timer::single_shot(Duration::from_millis(350), move || {
+                let Some(win) = ui_w.upgrade() else { return };
+                ctrl.request_startup_permissions(&win);
+            });
+        }
 
         // Live OS theme change tracking (active only in System mode so manual overrides ignore OS/synthetic events)
         {
@@ -1716,12 +1728,63 @@ impl AppController {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn request_startup_permissions(self: &Arc<Self>, win: &AppWindow) {
+        static SCREEN_PROMPTED: AtomicBool = AtomicBool::new(false);
+
+        let request_screen_once = |ctrl: &Arc<Self>, win: &AppWindow| {
+            if has_system_audio_permission() || SCREEN_PROMPTED.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            if request_system_audio_permission() {
+                if let Ok((devices, sck_ok)) = ctrl.scan_device_list() {
+                    let (_, prev_secondary) = ctrl.selected_device_ids(win);
+                    ctrl.apply_device_list(win, None, prev_secondary, devices, sck_ok);
+                }
+            }
+        };
+
+        if microphone_permission_state() == MicrophonePermissionState::NotDetermined {
+            let ctrl = Arc::clone(self);
+            let ui_weak = win.as_weak();
+            request_microphone_permission(Box::new(move |_granted| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(win) = ui_weak.upgrade() else { return };
+                    if has_system_audio_permission() || SCREEN_PROMPTED.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    if request_system_audio_permission() {
+                        if let Ok((devices, sck_ok)) = ctrl.scan_device_list() {
+                            let (_, prev_secondary) = ctrl.selected_device_ids(&win);
+                            ctrl.apply_device_list(&win, None, prev_secondary, devices, sck_ok);
+                        }
+                    }
+                });
+            }));
+        } else {
+            request_screen_once(self, win);
+        }
+    }
+
     fn handle_devices_changed(self: &Arc<Self>, win: &AppWindow) {
         if self.stopping.load(Ordering::Acquire) {
             return;
         }
         let (primary_id, primary_name, primary_is_system, secondary_id) =
             self.resolve_selected_devices(win);
+
+        #[cfg(target_os = "macos")]
+        if !self.pipeline.session_active() && primary_is_system && !has_system_audio_permission() {
+            if !request_system_audio_permission() {
+                let msg = self.localized_text(
+                    "Screen Recording permission is required for system audio. Enable Open Caption in System Settings → Privacy & Security → Screen Recording, then restart the app.",
+                );
+                win.set_notification_text(SharedString::from(msg.as_str()));
+                if win.get_settings_page_open() {
+                    self.set_settings_status(win, msg, true);
+                }
+            }
+        }
 
         if !self.pipeline.session_active() {
             let mic_checking = {
@@ -1885,6 +1948,17 @@ impl AppController {
 
         let (primary_id, primary_name, primary_is_system, secondary_id) =
             self.resolve_selected_devices(win);
+
+        #[cfg(target_os = "macos")]
+        if primary_is_system && !has_system_audio_permission() {
+            if !request_system_audio_permission() {
+                let msg = self.localized_text(
+                    "Screen Recording permission is required for system audio. Enable Open Caption in System Settings → Privacy & Security → Screen Recording, then restart the app.",
+                );
+                self.set_audio_error(win, &msg);
+                return;
+            }
+        }
 
         let uses_coreaudio_input = secondary_id.is_some()
             || primary_id.as_deref() != Some(mn_audio::device::MACOS_SCK_DEVICE_ID);

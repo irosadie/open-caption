@@ -9,10 +9,17 @@ use crate::resampler::MonoResampler;
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 pub fn has_screen_capture_permission() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+/// Triggers macOS's Screen Recording permission dialog (if not yet decided) and returns whether
+/// access is currently granted.
+pub fn request_screen_capture_permission() -> bool {
+    unsafe { CGRequestScreenCaptureAccess() }
 }
 
 struct SckAudioHandler {

@@ -547,6 +547,10 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
         "App bundle is missing NSMicrophoneUsageDescription in Info.plist.",
         "Bundel aplikasi tidak memiliki NSMicrophoneUsageDescription di Info.plist.",
     ),
+    (
+        "Screen Recording permission is required for system audio. Enable Open Caption in System Settings → Privacy & Security → Screen Recording, then restart the app.",
+        "Izin Screen Recording diperlukan untuk audio sistem. Aktifkan Open Caption di System Settings → Privacy & Security → Screen Recording, lalu buka ulang aplikasi.",
+    ),
     ("Audio source: {name}", "Sumber audio: {name}"),
     ("Audio active: {name}", "Audio aktif: {name}"),
     ("macOS System Audio", "Audio Sistem macOS"),

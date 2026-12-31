@@ -54,6 +54,17 @@ pub fn has_system_audio_permission() -> bool {
     }
 }
 
+pub fn request_system_audio_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_sck::request_screen_capture_permission()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
 pub struct NativeAudioCapture {
     primary_cpal: Option<Stream>,
     secondary_cpal: Option<Stream>,
