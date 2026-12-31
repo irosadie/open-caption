@@ -10,6 +10,46 @@ use crate::resampler::MonoResampler;
 
 pub type SharedFrameCallback = Arc<Mutex<Box<dyn FnMut(ChannelRole, &[f32]) + Send>>>;
 
+fn is_access_denied_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("access is denied")
+        || lower.contains("permission denied")
+        || lower.contains("e_accessdenied")
+        || lower.contains("0x80070005")
+        || lower.contains("eacces")
+        || lower.contains("eperm")
+}
+
+/// Maps raw OS/driver audio errors into actionable permission guidance for Windows and Linux.
+fn format_stream_error_for_os(msg: &str, is_output_loopback: bool, os: &str) -> Option<String> {
+    if !is_access_denied_error(msg) {
+        return None;
+    }
+    match (os, is_output_loopback) {
+        ("windows", false) => Some(format!(
+            "Microphone access was denied by Windows. Enable Settings → Privacy & security → Microphone → Let desktop apps access your microphone ({msg})."
+        )),
+        ("windows", true) => Some(format!(
+            "System audio loopback access was denied by Windows. Check audio device privacy and exclusive-mode settings ({msg})."
+        )),
+        ("linux", _) => Some(format!(
+            "Audio device permission was denied. Check PipeWire/PulseAudio permissions or add your user to the 'audio' group ({msg})."
+        )),
+        _ => None,
+    }
+}
+
+fn map_stream_err(err: anyhow::Error, is_output_loopback: bool) -> anyhow::Error {
+    let msg = format!("{err:#}");
+    if let Some(friendly) =
+        format_stream_error_for_os(&msg, is_output_loopback, std::env::consts::OS)
+    {
+        anyhow!(friendly)
+    } else {
+        err
+    }
+}
+
 pub fn open_cpal_stream(
     device_id: Option<&str>,
     role: ChannelRole,
@@ -53,12 +93,14 @@ pub fn open_cpal_stream(
     let (sample_format, stream_config): (SampleFormat, StreamConfig) = if is_output_loopback {
         let cfg = device
             .default_output_config()
-            .context("Failed to read default output config for WASAPI loopback")?;
+            .context("Failed to read default output config for WASAPI loopback")
+            .map_err(|e| map_stream_err(e, true))?;
         (cfg.sample_format(), cfg.into())
     } else {
         let cfg = device
             .default_input_config()
-            .context("Failed to read default input config")?;
+            .context("Failed to read default input config")
+            .map_err(|e| map_stream_err(e, false))?;
         (cfg.sample_format(), cfg.into())
     };
 
@@ -67,45 +109,48 @@ pub fn open_cpal_stream(
 
     let stream = match sample_format {
         SampleFormat::F32 => {
-            build_typed_input_stream::<f32>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<f32>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::F64 => {
-            build_typed_input_stream::<f64>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<f64>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::I8 => {
-            build_typed_input_stream::<i8>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<i8>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::I16 => {
-            build_typed_input_stream::<i16>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<i16>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::I24 => {
-            build_typed_input_stream::<I24>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<I24>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::I32 => {
-            build_typed_input_stream::<i32>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<i32>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::I64 => {
-            build_typed_input_stream::<i64>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<i64>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::U8 => {
-            build_typed_input_stream::<u8>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<u8>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::U16 => {
-            build_typed_input_stream::<u16>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<u16>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::U24 => {
-            build_typed_input_stream::<U24>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<U24>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::U32 => {
-            build_typed_input_stream::<u32>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<u32>(&device, stream_config, role, channels, rate, callback)
         }
         SampleFormat::U64 => {
-            build_typed_input_stream::<u64>(&device, stream_config, role, channels, rate, callback)?
+            build_typed_input_stream::<u64>(&device, stream_config, role, channels, rate, callback)
         }
         other => return Err(anyhow!("Unsupported sample format: {other:?}")),
-    };
+    }
+    .map_err(|e| map_stream_err(e, is_output_loopback))?;
 
-    stream.play()?;
+    stream
+        .play()
+        .map_err(|e| map_stream_err(anyhow::Error::from(e), is_output_loopback))?;
     Ok(stream)
 }
 
@@ -158,5 +203,34 @@ fn emit_blocks(
         let block: Vec<f32> = accumulator.drain(..BLOCK_SIZE).collect();
         let mut cb = callback.lock();
         cb(role, &block);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_stream_error_for_os;
+
+    #[test]
+    fn maps_windows_and_linux_access_denied_errors() {
+        let win_mic = format_stream_error_for_os(
+            "A backend-specific error has occurred: Access is denied. (0x80070005)",
+            false,
+            "windows",
+        )
+        .expect("windows mic error should be mapped");
+        assert!(win_mic.contains("Privacy & security"));
+        assert!(win_mic.contains("desktop apps"));
+
+        let win_lb =
+            format_stream_error_for_os("E_ACCESSDENIED", true, "windows").expect("windows loopback");
+        assert!(win_lb.contains("loopback"));
+
+        let linux = format_stream_error_for_os("ALSA error: Permission denied (EACCES)", false, "linux")
+            .expect("linux permission error should be mapped");
+        assert!(linux.contains("PipeWire/PulseAudio"));
+        assert!(linux.contains("audio"));
+
+        assert!(format_stream_error_for_os("Device disconnected", false, "windows").is_none());
+        assert!(format_stream_error_for_os("Device disconnected", false, "linux").is_none());
     }
 }

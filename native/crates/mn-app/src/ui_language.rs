@@ -544,6 +544,14 @@ const INDONESIAN_TEXT: &[(&str, &str)] = &[
         "Izin mikrofon diperlukan. Aktifkan Open Caption di System Settings → Privacy & Security → Microphone.",
     ),
     (
+        "Microphone permission is required. Enable microphone access for desktop apps in Settings → Privacy & security → Microphone.",
+        "Izin mikrofon diperlukan. Aktifkan akses mikrofon untuk aplikasi desktop di Settings → Privacy & security → Microphone.",
+    ),
+    (
+        "Microphone permission is denied. Check PipeWire/PulseAudio permissions or ensure your user belongs to the audio group.",
+        "Izin mikrofon ditolak. Periksa izin PipeWire/PulseAudio atau pastikan pengguna Anda tergabung dalam grup audio.",
+    ),
+    (
         "App bundle is missing NSMicrophoneUsageDescription in Info.plist.",
         "Bundel aplikasi tidak memiliki NSMicrophoneUsageDescription di Info.plist.",
     ),

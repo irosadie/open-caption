@@ -13,8 +13,10 @@ use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use mn_audio::{
     MicrophonePermissionState, NativeAudioCapture, has_system_audio_permission,
-    microphone_permission_state, request_microphone_permission, request_system_audio_permission,
+    microphone_permission_state, request_microphone_permission,
 };
+#[cfg(target_os = "macos")]
+use mn_audio::request_system_audio_permission;
 use mn_core::audio::{NeuralDenoiser, compute_rms};
 use mn_core::domain::{
     AudioDeviceDescriptor, CaptionItem, ChannelRole, GlossEntry, LOCAL_SELF_ID, PipelineEvent,
@@ -1534,9 +1536,24 @@ impl AppController {
                 self.localized_text("App bundle is missing NSMicrophoneUsageDescription in Info.plist.")
             }
             MicrophonePermissionState::Denied | MicrophonePermissionState::Restricted => {
-                self.localized_text(
-                    "Microphone permission is required. Enable Open Caption in System Settings → Privacy & Security → Microphone.",
-                )
+                #[cfg(target_os = "macos")]
+                {
+                    self.localized_text(
+                        "Microphone permission is required. Enable Open Caption in System Settings → Privacy & Security → Microphone.",
+                    )
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    self.localized_text(
+                        "Microphone permission is required. Enable microphone access for desktop apps in Settings → Privacy & security → Microphone.",
+                    )
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                {
+                    self.localized_text(
+                        "Microphone permission is denied. Check PipeWire/PulseAudio permissions or ensure your user belongs to the audio group.",
+                    )
+                }
             }
             MicrophonePermissionState::Granted | MicrophonePermissionState::NotDetermined => {
                 String::new()
