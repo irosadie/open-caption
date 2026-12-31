@@ -17,7 +17,7 @@ license = "MIT"
 mn-core = { path = "crates/mn-core" }
 mn-storage = { path = "crates/mn-storage" }
 mn-audio = { path = "crates/mn-audio" }
-mn-inference = { path = "crates/mn-inference" }
+mn-inference = { path = "crates/mn-inference", default-features = false }
 
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }

@@ -78,11 +78,11 @@ jobs:
         run: cargo install cargo-bundle --version 0.12.0 --locked
 
       - name: Build release binary
-        run: cargo build --manifest-path native/Cargo.toml --locked --release -p mn-app
+        # Windows has no offline translator: CTranslate2 forces the static C runtime, for which
+        # there is no prebuilt Skia.
+        run: cargo build --manifest-path native/Cargo.toml --locked --release -p mn-app ${{ matrix.package == 'windows' && '--no-default-features' || '' }}
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_min }}
-          # CTranslate2 and SentencePiece must use the same C runtime.
-          RUSTFLAGS: ${{ matrix.package == 'windows' && '-C target-feature=+crt-static' || '' }}
 
       - name: Download ONNX Runtime
         shell: bash
@@ -91,11 +91,15 @@ jobs:
           curl -fL --retry 2 -o "$archive" "${{ matrix.ort_url }}"
           actual=$( (command -v sha256sum >/dev/null && sha256sum "$archive" || shasum -a 256 "$archive") | cut -d' ' -f1)
           test "$actual" = "${{ matrix.ort_sha256 }}"
-          mkdir ort
+          mkdir -p ort/lib unpacked
           case "${{ matrix.ort_url }}" in
-            *.tgz) tar -xzf "$archive" -C ort --strip-components=1 ;;
-            *.zip) unzip -q "$archive" -d ort && mv ort/onnxruntime-win-*/* ort/ ;;
-            *.whl) unzip -q "$archive" 'onnxruntime/*' -d wheel && mkdir ort/lib && cp wheel/onnxruntime/capi/libonnxruntime.*.dylib ort/lib/libonnxruntime.dylib && cp wheel/onnxruntime/LICENSE wheel/onnxruntime/ThirdPartyNotices.txt ort/ ;;
+            # The archives wrap everything in one folder, with or without a leading "./".
+            *.tgz) tar -xzf "$archive" -C unpacked && cp -R unpacked/onnxruntime-*/. ort/ ;;
+            *.zip) unzip -q "$archive" -d unpacked && cp -R unpacked/onnxruntime-*/. ort/ ;;
+            *.whl)
+              unzip -q "$archive" 'onnxruntime/*' -d unpacked
+              cp unpacked/onnxruntime/capi/libonnxruntime.*.dylib ort/lib/libonnxruntime.dylib
+              cp unpacked/onnxruntime/LICENSE unpacked/onnxruntime/ThirdPartyNotices.txt ort/ ;;
           esac
 
       - name: Package macOS app
@@ -123,13 +127,13 @@ jobs:
           codesign --force --deep --sign - "$app"
           "$app/Contents/MacOS/meeting-note-native" --check
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent "$app" "dist/OpenCaption-${GITHUB_REF_NAME}-${{ matrix.asset }}.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "dist/OpenCaption-${GITHUB_REF_NAME//\//-}-${{ matrix.asset }}.zip"
 
       - name: Package Windows portable app
         if: matrix.package == 'windows'
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}"
+          $version = "${{ github.ref_name }}".Replace("/", "-")
           $staging = "dist/OpenCaption-$version-${{ matrix.asset }}"
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
           Copy-Item "native/target/release/meeting-note-native.exe" $staging
@@ -147,7 +151,7 @@ jobs:
         if: matrix.package == 'linux'
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME}"
+          version="${GITHUB_REF_NAME//\//-}"
           staging="dist/OpenCaption-${version}-${{ matrix.asset }}"
           mkdir -p "$staging"
           cp native/target/release/meeting-note-native "$staging/"
